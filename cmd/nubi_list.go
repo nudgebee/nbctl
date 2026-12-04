@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"fmt"
+
 	"github.com/nudgebee/nbctl/pkg/format"
 	"github.com/spf13/cobra"
 )
@@ -14,9 +16,16 @@ var nubiListCmd = &cobra.Command{
 	Long:    `Display recent conversation history with IDs, titles, and update timestamps.`,
 	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		nubiClient, err := initNubiClient(args)
+		noAccount, _ := cmd.Flags().GetBool("no-account")
+		if noAccount && len(args) > 0 {
+			return fmt.Errorf("--no-account lists chats with no account; don't name an account")
+		}
+		nubiClient, err := initNubiClientWithAccountRequirement(args, !noAccount)
 		if err != nil {
 			return err
+		}
+		if noAccount {
+			nubiClient.AccountID = ""
 		}
 
 		limit, _ := cmd.Flags().GetInt("limit")
@@ -48,5 +57,6 @@ var nubiListCmd = &cobra.Command{
 
 func init() {
 	nubiListCmd.Flags().IntVarP(&nubiListLimit, "limit", "l", 10, "Maximum number of conversations to return")
+	nubiListCmd.Flags().Bool("no-account", false, "List organisation and environment chats, which have no account")
 	nubiCmd.AddCommand(nubiListCmd)
 }

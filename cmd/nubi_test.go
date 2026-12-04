@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/nudgebee/nbctl/pkg/format"
@@ -23,6 +24,14 @@ func resetNubiFlags() {
 	}
 	if f := nubiQueryCmd.Flags().Lookup("account-id"); f != nil {
 		_ = f.Value.Set("")
+		f.Changed = false
+	}
+	if f := nubiQueryCmd.Flags().Lookup("scope"); f != nil {
+		_ = f.Value.Set("")
+		f.Changed = false
+	}
+	if f := nubiListCmd.Flags().Lookup("no-account"); f != nil {
+		_ = f.Value.Set("false")
 		f.Changed = false
 	}
 	nubiQueryTimeout = 0
@@ -807,10 +816,11 @@ func TestNubiCmd_Get_WithAccountId(t *testing.T) {
 				Variables map[string]interface{} `json:"variables"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&payload); err == nil {
-				if acc, ok := payload.Variables["accountId"].(string); ok {
+				request, _ := payload.Variables["request"].(map[string]interface{})
+				if acc, ok := request["account_id"].(string); ok {
 					receivedAccountID = acc
 				}
-				if conv, ok := payload.Variables["conversationId"].(string); ok {
+				if conv, ok := request["conversation_id"].(string); ok {
 					receivedConvID = conv
 				}
 			}
@@ -872,10 +882,11 @@ func TestNubiCmd_Get_SessionId_WithAccountId(t *testing.T) {
 				Variables map[string]interface{} `json:"variables"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&payload); err == nil {
-				if acc, ok := payload.Variables["accountId"].(string); ok {
+				request, _ := payload.Variables["request"].(map[string]interface{})
+				if acc, ok := request["account_id"].(string); ok {
 					receivedAccountID = acc
 				}
-				if sess, ok := payload.Variables["sessionId"].(string); ok {
+				if sess, ok := request["session_id"].(string); ok {
 					receivedSessionID = sess
 				}
 			}
@@ -1001,6 +1012,124 @@ func TestNubiCmd_SyncQuery_SessionIdDiffersFromConversationId(t *testing.T) {
 
 	require.True(t, len(recordedVars) >= 2)
 	pollVars := recordedVars[1]
-	assert.NotEmpty(t, pollVars["sessionId"])
-	assert.Nil(t, pollVars["conversationId"])
+	pollRequest := pollVars["request"].(map[string]interface{})
+	assert.NotEmpty(t, pollRequest["session_id"])
+	assert.Nil(t, pollRequest["conversation_id"])
+}
+
+func TestParseNubiScope(t *testing.T) {
+	for value, want := range map[string][2]string{
+		"org":             {"tenant", ""},
+		"Tenant":          {"tenant", ""},
+		"env:prod":        {"environment", "prod"},
+		"environment: qa": {"environment", "qa"},
+	} {
+		mode, env, err := parseNubiScope(value)
+		require.NoError(t, err, value)
+		assert.Equal(t, want, [2]string{mode, env}, value)
+	}
+	for _, value := range []string{"account", "env:", "prod", "cluster:x"} {
+		_, _, err := parseNubiScope(value)
+		assert.Error(t, err, value)
+	}
+}
+
+// graphQLRecorder answers each operation by its field name and records every
+// request's variables.
+func graphQLRecorder(t *testing.T, answers map[string]any, seen *[]map[string]any) http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var payload struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		*seen = append(*seen, payload.Variables)
+		data := map[string]any{}
+		for field, answer := range answers {
+			if strings.Contains(payload.Query, field) {
+				data[field] = answer
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	})
+}
+
+// --scope env:<name> starts an environment chat: no account, its scope named
+// by the environment's id.
+func TestNubiCmd_AsyncQuery_EnvironmentScope(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+	var seen []map[string]any
+	handler := graphQLRecorder(t, map[string]any{
+		"environments_list":        map[string]any{"rows": []map[string]any{{"id": "env-uuid-1", "name": "prod"}}},
+		"ai_execute_investigation": map[string]any{"data": map[string]any{}},
+	}, &seen)
+
+	defaults := map[string]any{"api-key": "dummy", "username": "dummy-user", "account-id": "dummy-account"}
+	output, err := testutil.RunWithMockServer(handler, defaults, nubiCmd, []string{"nubi", "query", "hello", "--async", "--scope", "env:prod"})
+	require.NoError(t, err)
+	assert.Contains(t, output, "Investigation triggered asynchronously.")
+
+	require.Len(t, seen, 2)
+	request := seen[1]["request"].(map[string]any)
+	assert.NotContains(t, request, "account_id")
+	assert.Equal(t, map[string]any{"scope": map[string]any{"mode": "environment", "environment_id": "env-uuid-1"}}, request["config"])
+}
+
+func TestNubiCmd_Query_ScopeWithAccountID(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+	var seen []map[string]any
+	defaults := map[string]any{"api-key": "dummy", "username": "dummy-user", "account-id": "dummy-account"}
+	_, err := testutil.RunWithMockServer(graphQLRecorder(t, nil, &seen), defaults, nubiCmd, []string{"nubi", "query", "hello", "--scope", "org", "--account-id", "a"})
+	require.ErrorContains(t, err, "--scope and --account-id can't be used together")
+	assert.Empty(t, seen)
+}
+
+// A conversation that is not on the profile's account is read again with no
+// account: it may be an organisation or environment chat.
+func TestNubiCmd_Get_OrganisationChat(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+	var seen []map[string]any
+	orgChat := map[string]any{
+		"conversation": map[string]any{"id": "conv-org", "session_id": "s", "status": "COMPLETED"},
+		"messages":     []map[string]any{{"id": "m", "role": "ai", "status": "COMPLETED", "response": "Organisation answer", "message_type": "generation"}},
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var payload struct {
+			Variables map[string]any `json:"variables"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		seen = append(seen, payload.Variables)
+		request, _ := payload.Variables["request"].(map[string]any)
+		answer := map[string]any{"conversation": map[string]any{"id": ""}}
+		if _, onAccount := request["account_id"]; !onAccount {
+			answer = orgChat
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"ai_get_conversation_v3": answer}})
+	})
+
+	defaults := map[string]any{"api-key": "dummy", "username": "dummy-user", "account-id": "dummy-account"}
+	output, err := testutil.RunWithMockServer(handler, defaults, nubiCmd, []string{"nubi", "get", "conv-org"})
+	require.NoError(t, err)
+	assert.Contains(t, output, "Organisation")
+	assert.Equal(t, "dummy-account", seen[0]["request"].(map[string]any)["account_id"])
+	assert.NotContains(t, seen[len(seen)-1]["request"], "account_id")
+}
+
+func TestNubiCmd_List_NoAccount(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+	var seen []map[string]any
+	handler := graphQLRecorder(t, map[string]any{"llm_conversations": map[string]any{"rows": []map[string]any{{"id": "c1", "title": "Org chat", "updated_at": "2026-12-04T10:00:00Z"}}}}, &seen)
+
+	defaults := map[string]any{"api-key": "dummy", "username": "dummy-user", "account-id": "dummy-account"}
+	output, err := testutil.RunWithMockServer(handler, defaults, nubiCmd, []string{"nubi", "list", "--no-account"})
+	require.NoError(t, err)
+	assert.Contains(t, output, "Org chat")
+	require.Len(t, seen, 1)
+	assert.Equal(t, map[string]any{"_is_null": true}, seen[0]["where"].(map[string]any)["account_id"])
 }
