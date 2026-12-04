@@ -28,10 +28,9 @@ var nubiGetCmd = &cobra.Command{
 			return fmt.Errorf("either conversation-id argument or --session-id flag must be provided")
 		}
 
-		accountID, err := resolveAccountID(cmd)
-		if err != nil {
-			return err
-		}
+		// With no account configured, only a chat with no account (an
+		// organisation or environment chat) can be read.
+		accountID, _ := resolveAccountID(cmd)
 
 		username := viper.GetString("username")
 		if username == "" {
@@ -50,6 +49,21 @@ var nubiGetCmd = &cobra.Command{
 		ctx := cmd.Context()
 
 		var details *nubi.ConversationDetails
+		profileAccountID := accountID
+		if accountID != "" {
+			// A conversation not on the account may be a chat with no account:
+			// read it with none, which matches only such a chat.
+			found, err := nubiClient.GetConversationDetails(ctx)
+			if err != nil {
+				return fmt.Errorf("failed to get conversation details: %w", err)
+			}
+			if found != nil && found.Conversation.ID != "" {
+				details = found
+			} else {
+				nubiClient.AccountID = ""
+				accountID = ""
+			}
+		}
 		targetID := conversationID
 		if targetID == "" {
 			var err error
@@ -60,7 +74,7 @@ var nubiGetCmd = &cobra.Command{
 			if details != nil && details.Conversation.ID != "" {
 				targetID = details.Conversation.ID
 			} else {
-				return fmt.Errorf("conversation not found for account %s", accountID)
+				return conversationNotFound(profileAccountID)
 			}
 		}
 
@@ -73,7 +87,7 @@ var nubiGetCmd = &cobra.Command{
 				}
 			}
 			if details == nil || details.Conversation.ID == "" {
-				return fmt.Errorf("conversation not found for account %s", accountID)
+				return conversationNotFound(profileAccountID)
 			}
 			resolvedID := conversationID
 			if details.Conversation.ID != "" {
@@ -178,4 +192,13 @@ func init() {
 	nubiGetCmd.Flags().String("session-id", "", "Optional session ID if conversation details lookup by session is explicitly needed")
 	nubiGetCmd.Flags().String("account-id", "", "Account ID to fetch the conversation from (overrides default profile)")
 	nubiCmd.AddCommand(nubiGetCmd)
+}
+
+// conversationNotFound names where nubi get looked: the account, then the
+// chats with no account (organisation and environment chats).
+func conversationNotFound(accountID string) error {
+	if accountID == "" {
+		return fmt.Errorf("conversation not found among organisation and environment chats")
+	}
+	return fmt.Errorf("conversation not found for account %s or among organisation and environment chats", accountID)
 }

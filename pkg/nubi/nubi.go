@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -19,6 +20,52 @@ type NubiClient struct {
 	SessionID      string
 	ConversationID string
 	Endpoint       string
+	// Scope is set, and AccountID empty, for a chat with no account: an
+	// organisation or environment chat.
+	Scope *Scope
+}
+
+// Scope is what a chat with no account covers: the organisation (mode
+// "tenant") or one environment (mode "environment").
+type Scope struct {
+	Mode          string `json:"mode"`
+	EnvironmentID string `json:"environment_id,omitempty"`
+}
+
+const (
+	ScopeTenant      = "tenant"
+	ScopeEnvironment = "environment"
+)
+
+// ConversationURL is the app page of a conversation: by its account, or, for a
+// chat with no account, by its scope, as the app's own links name it.
+func (c *NubiClient) ConversationURL(conversationID string) string {
+	link := fmt.Sprintf("%s/ask-nudgebee?conversation_id=%s", strings.TrimSuffix(c.Endpoint, "/"), url.QueryEscape(conversationID))
+	switch {
+	case c.AccountID != "":
+		link += "&accountId=" + url.QueryEscape(c.AccountID)
+	case c.Scope != nil && c.Scope.Mode == ScopeTenant:
+		link += "&scope=tenant"
+	case c.Scope != nil && c.Scope.Mode == ScopeEnvironment:
+		link += "&scope=environment&environmentId=" + url.QueryEscape(c.Scope.EnvironmentID)
+	}
+	return link
+}
+
+// conversationRequest is an ai_get_conversation_v3 request. A chat with no
+// account is read with no account_id: the server then matches only such a chat.
+func (c *NubiClient) conversationRequest(conversationID, sessionID string) map[string]any {
+	request := map[string]any{}
+	if c.AccountID != "" {
+		request["account_id"] = c.AccountID
+	}
+	if conversationID != "" {
+		request["conversation_id"] = conversationID
+	}
+	if sessionID != "" {
+		request["session_id"] = sessionID
+	}
+	return request
 }
 
 func New(client *client.Client, accountID, username, sessionID, endpoint string) *NubiClient {
@@ -40,8 +87,8 @@ type ConversationMessage struct {
 
 func (c *NubiClient) GetConversationMessages(conversationID string) ([]ConversationMessage, error) {
 	req := client.NewRequest(`
-		query GetLlmConversationMessages($accountId: String!, $conversationId: String!) {
-		  ai_get_conversation_v3(request: {account_id: $accountId, conversation_id: $conversationId}) {
+		query GetLlmConversationMessages($request: AiGetConversationV3Request!) {
+		  ai_get_conversation_v3(request: $request) {
 			messages {
 			  role
 			  response
@@ -51,8 +98,7 @@ func (c *NubiClient) GetConversationMessages(conversationID string) ([]Conversat
 		  }
 		}
 	`)
-	req.Var("accountId", c.AccountID)
-	req.Var("conversationId", conversationID)
+	req.Var("request", c.conversationRequest(conversationID, ""))
 
 	var respData struct {
 		AiGetConversationV3 struct {
@@ -69,8 +115,8 @@ func (c *NubiClient) GetConversationMessages(conversationID string) ([]Conversat
 
 func (c *NubiClient) SwitchToConversation(conversationID string) ([]ConversationMessage, error) {
 	req := client.NewRequest(`
-		query GetLlmConversationDetails($accountId: String!, $id: String!) {
-		  ai_get_conversation_v3(request: {account_id: $accountId, conversation_id: $id}) {
+		query GetLlmConversationDetails($request: AiGetConversationV3Request!) {
+		  ai_get_conversation_v3(request: $request) {
 			conversation {
 			  id
 			  session_id
@@ -84,8 +130,7 @@ func (c *NubiClient) SwitchToConversation(conversationID string) ([]Conversation
 		  }
 		}
 	`)
-	req.Var("accountId", c.AccountID)
-	req.Var("id", conversationID)
+	req.Var("request", c.conversationRequest(conversationID, ""))
 
 	var respData struct {
 		AiGetConversationV3 struct {
@@ -130,8 +175,13 @@ func (c *NubiClient) ShowHistory(limit int) ([]ConversationHistoryItem, error) {
 		}
 	`)
 	req.Var("limit", limit)
+	accountWhere := map[string]any{"_eq": c.AccountID}
+	if c.AccountID == "" {
+		// Organisation and environment chats: the ones with no account.
+		accountWhere = map[string]any{"_is_null": true}
+	}
 	req.Var("where", map[string]any{
-		"account_id":    map[string]any{"_eq": c.AccountID},
+		"account_id":    accountWhere,
 		"source":        map[string]any{"_eq": "UserInvestigation"},
 		"user_username": map[string]any{"_eq": c.Username},
 	})
@@ -168,8 +218,8 @@ func (c *NubiClient) ShowHistory(limit int) ([]ConversationHistoryItem, error) {
 
 func (c *NubiClient) TriggerInvestigation(ctx context.Context, query string) error {
 	req := client.NewRequest(`
-		mutation AiTriggerInvestigateResponse($accountId: String!, $query: String!, $sessionId: String!) {
-		  ai_execute_investigation(request: {account_id: $accountId, query: $query, session_id: $sessionId, async: true}) {
+		mutation AiTriggerInvestigateResponse($request: AITriggerInvestigationRequest!) {
+		  ai_execute_investigation(request: $request) {
 			data {
 			  agent_step_response
 			  response
@@ -180,9 +230,14 @@ func (c *NubiClient) TriggerInvestigation(ctx context.Context, query string) err
 		}
 	`)
 
-	req.Var("accountId", c.AccountID)
-	req.Var("query", query)
-	req.Var("sessionId", c.SessionID)
+	request := map[string]any{"query": query, "session_id": c.SessionID, "async": true}
+	if c.AccountID != "" {
+		request["account_id"] = c.AccountID
+	} else if c.Scope != nil {
+		// A new chat with no account names its scope; the server checks it.
+		request["config"] = map[string]any{"scope": c.Scope}
+	}
+	req.Var("request", request)
 
 	var respData any
 	return c.Client.Run(ctx, req, &respData)
@@ -192,8 +247,8 @@ func (c *NubiClient) GetConversation(ctx context.Context) (string, string, strin
 	// ai_get_conversation_v3 returns a "conversation shell + flat messages/agents/tool_calls deltas".
 	// We re-correlate the flat lists by ID to preserve the previous nested-traversal behavior.
 	req := client.NewRequest(`
-		query GetLlmConversation($accountId: String!, $conversationId: String, $sessionId: String) {
-		  ai_get_conversation_v3(request: {account_id: $accountId, conversation_id: $conversationId, session_id: $sessionId}) {
+		query GetLlmConversation($request: AiGetConversationV3Request!) {
+		  ai_get_conversation_v3(request: $request) {
 			conversation {
 			  id
 			  status
@@ -222,11 +277,10 @@ func (c *NubiClient) GetConversation(ctx context.Context) (string, string, strin
 		}
 	`)
 
-	req.Var("accountId", c.AccountID)
 	if c.ConversationID != "" {
-		req.Var("conversationId", c.ConversationID)
-	} else if c.SessionID != "" {
-		req.Var("sessionId", c.SessionID)
+		req.Var("request", c.conversationRequest(c.ConversationID, ""))
+	} else {
+		req.Var("request", c.conversationRequest("", c.SessionID))
 	}
 
 	var respData struct {
@@ -410,8 +464,8 @@ func (c *NubiClient) fetchWithFallback(ctx context.Context, primConv, primSess, 
 
 func (c *NubiClient) fetchDetails(ctx context.Context, conversationID, sessionID string) (*ConversationDetails, error) {
 	req := client.NewRequest(`
-		query GetLlmConversationDetails($accountId: String!, $conversationId: String, $sessionId: String) {
-		  ai_get_conversation_v3(request: {account_id: $accountId, conversation_id: $conversationId, session_id: $sessionId}) {
+		query GetLlmConversationDetails($request: AiGetConversationV3Request!) {
+		  ai_get_conversation_v3(request: $request) {
 			conversation {
 			  id
 			  status
@@ -453,13 +507,7 @@ func (c *NubiClient) fetchDetails(ctx context.Context, conversationID, sessionID
 		}
 	`)
 
-	req.Var("accountId", c.AccountID)
-	if conversationID != "" {
-		req.Var("conversationId", conversationID)
-	}
-	if sessionID != "" {
-		req.Var("sessionId", sessionID)
-	}
+	req.Var("request", c.conversationRequest(conversationID, sessionID))
 
 	var respData struct {
 		AiGetConversationV3 struct {
@@ -511,7 +559,7 @@ func (c *NubiClient) fetchDetails(ctx context.Context, conversationID, sessionID
 		msgMap := map[string]any{
 			"id":              m.ID,
 			"status":          m.Status,
-			"message_type":   m.MessageType,
+			"message_type":    m.MessageType,
 			"parent_agent_id": m.ParentAgentID,
 		}
 		if m.CreatedAt != nil {
@@ -663,6 +711,10 @@ func (c *NubiClient) StopConversation() {
 type ConversationStats map[string]any
 
 func (c *NubiClient) GetConversationStats(ctx context.Context, conversationID string) (ConversationStats, error) {
+	if c.AccountID == "" {
+		// Usage metrics are read by account; a chat with no account has none.
+		return nil, nil
+	}
 	req := client.NewRequest(`
 		mutation GetConversationUsageMetrics($accountId: String!, $conversationId: String!) {
 		  ai_get_conversation_usage_metrics(request: {account_id: $accountId, conversation_id: $conversationId}) {
@@ -729,7 +781,7 @@ func getIntFromMap(m map[string]any, keys ...string) int {
 
 func (c *NubiClient) GetUsageMetrics(ctx context.Context) (string, error) {
 	stats, err := c.GetConversationStats(ctx, "")
-	if err != nil {
+	if err != nil || stats == nil {
 		return "", err
 	}
 	cost := getFloat64FromMap(stats, "total_cost_usd", "total_cost")

@@ -700,6 +700,14 @@ nbctl nubi ask "How many pods are running?"
 nbctl nubi query "Analyze latest deployment logs" --async
 ```
 
+*Ask about the whole organisation or one environment (no account; needs the Ask Nubi scope feature on for your organisation):*
+```bash
+nbctl nubi query "Which services had errors today?" --scope org
+nbctl nubi query "Is anything failing in prod?" --scope env:prod
+nbctl nubi list --no-account
+```
+`nbctl nubi get <conversation-id>` finds these chats too. Follow-ups to them are answered in the web app; the interactive shell works on one account.
+
 *Single query mode (JSON output):*
 ```bash
 nbctl nubi query "Show memory metrics" --output json
