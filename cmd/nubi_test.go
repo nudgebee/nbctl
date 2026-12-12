@@ -1141,6 +1141,10 @@ func TestNubiCmd_List_NoAccount(t *testing.T) {
 // getConvHandler refuses ai_get_conversation_v3 reads that name an account,
 // and serves the conversation to reads with none (an organisation chat).
 func getConvHandler(t *testing.T, sawAccountless *bool) http.HandlerFunc {
+	return getConvHandlerRefusing(t, sawAccountless, "unauthorized")
+}
+
+func getConvHandlerRefusing(t *testing.T, sawAccountless *bool, refusal string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		var body struct {
@@ -1150,7 +1154,7 @@ func getConvHandler(t *testing.T, sawAccountless *bool) http.HandlerFunc {
 		req, _ := body.Variables["request"].(map[string]any)
 		if acct, _ := req["account_id"].(string); acct != "" {
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"errors": []map[string]any{{"message": "unauthorized"}},
+				"errors": []map[string]any{{"message": refusal}},
 			})
 			return
 		}
@@ -1159,7 +1163,8 @@ func getConvHandler(t *testing.T, sawAccountless *bool) http.HandlerFunc {
 			"ai_get_conversation_v3": map[string]any{
 				"conversation": map[string]any{"id": "conv-org", "status": "COMPLETED"},
 				"messages": []map[string]any{{
-					"id": "m1", "status": "COMPLETED", "response": "org answer", "message_type": "generation",
+					"id": "m1", "status": "COMPLETED", "role": "human", "message": "org question",
+					"response": "org answer", "message_type": "generation",
 				}},
 			},
 		}})
@@ -1256,4 +1261,18 @@ func TestNubiCmd_List_ScopeOrg_Filters(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"_eq": "tenant"}, where["scope_mode"])
 	assert.NotContains(t, where, "environment_id")
+}
+
+func TestNubiCmd_Get_ProfileAccountOtherOrg_FallsBackAndShowsAnswer(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+
+	var sawAccountless bool
+	defaults := map[string]any{"api-key": "dummy", "username": "u", "account-id": "other-org-account"}
+	output, err := testutil.RunWithMockServer(getConvHandlerRefusing(t, &sawAccountless, "access denied for account"), defaults, nubiCmd,
+		[]string{"nubi", "get", "conv-org"})
+	require.NoError(t, err)
+	assert.True(t, sawAccountless)
+	assert.Contains(t, output, ">>> org question")
+	assert.Contains(t, output, "answer", "the response is rendered, not just the question")
 }

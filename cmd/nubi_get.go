@@ -66,8 +66,9 @@ var nubiGetCmd = &cobra.Command{
 			// A conversation not on the account may be a chat with no account:
 			// read it with none, which matches only such a chat.
 			// The profile's account may be one the caller cannot read (say an
-			// environment-scoped user): that refusal also means "try with no
-			// account". An explicit --account-id refusal is reported as is.
+			// environment-scoped user, or an account of another organisation):
+			// that refusal also means "try with no account". An explicit
+			// --account-id refusal is reported as is.
 			found, err := nubiClient.GetConversationDetails(ctx)
 			if err != nil && (explicitAccount || !isUnauthorized(err)) {
 				return fmt.Errorf("failed to get conversation details: %w", err)
@@ -130,16 +131,19 @@ var nubiGetCmd = &cobra.Command{
 		out := format.GetFormat().GetOutput()
 		borderStyle := lipgloss.NewStyle().BorderStyle(lipgloss.RoundedBorder()).Padding(0, 1)
 
+		// Each message carries the question and, once answered, its response.
 		for _, msg := range messages {
-			if msg.Role == "human" {
+			if msg.Message != "" {
 				_, _ = fmt.Fprintf(out, "\n>>> %s\n", msg.Message)
+			}
+			if msg.Response == "" {
+				continue
+			}
+			rendered, err := renderMarkdown(msg.Response)
+			if err != nil {
+				_, _ = fmt.Fprintln(out, msg.Response)
 			} else {
-				rendered, err := renderMarkdown(msg.Response)
-				if err != nil {
-					_, _ = fmt.Fprintln(out, msg.Response)
-				} else {
-					_, _ = fmt.Fprintln(out, borderStyle.Render(rendered))
-				}
+				_, _ = fmt.Fprintln(out, borderStyle.Render(rendered))
 			}
 		}
 
@@ -219,14 +223,16 @@ func conversationNotFound(accountID string) error {
 }
 
 // isUnauthorized reports whether the server refused the read for lack of
-// access to the account it named.
+// access to the account it named: "unauthorized" when the caller has no role
+// on it, "access denied for account" when it is not in their organisation.
 func isUnauthorized(err error) bool {
 	var gqlErrs client.GraphQLErrors
 	if !errors.As(err, &gqlErrs) {
 		return false
 	}
 	for _, e := range gqlErrs {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(e.Message)), "unauthorized") {
+		msg := strings.ToLower(strings.TrimSpace(e.Message))
+		if strings.HasPrefix(msg, "unauthorized") || strings.HasPrefix(msg, "access denied for account") {
 			return true
 		}
 	}
