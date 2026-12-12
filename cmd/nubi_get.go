@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/google/uuid"
@@ -28,9 +30,19 @@ var nubiGetCmd = &cobra.Command{
 			return fmt.Errorf("either conversation-id argument or --session-id flag must be provided")
 		}
 
-		// With no account configured, only a chat with no account (an
+		// An explicit --account-id is used as given. Otherwise the profile's
+		// account is tried first; with none, only a chat with no account (an
 		// organisation or environment chat) can be read.
-		accountID, _ := resolveAccountID(cmd)
+		explicitAccount := cmd.Flags().Changed("account-id")
+		var accountID string
+		if explicitAccount {
+			var err error
+			if accountID, err = resolveAccountID(cmd); err != nil {
+				return err
+			}
+		} else {
+			accountID = viper.GetString("account-id")
+		}
 
 		username := viper.GetString("username")
 		if username == "" {
@@ -53,11 +65,14 @@ var nubiGetCmd = &cobra.Command{
 		if accountID != "" {
 			// A conversation not on the account may be a chat with no account:
 			// read it with none, which matches only such a chat.
+			// The profile's account may be one the caller cannot read (say an
+			// environment-scoped user): that refusal also means "try with no
+			// account". An explicit --account-id refusal is reported as is.
 			found, err := nubiClient.GetConversationDetails(ctx)
-			if err != nil {
+			if err != nil && (explicitAccount || !isUnauthorized(err)) {
 				return fmt.Errorf("failed to get conversation details: %w", err)
 			}
-			if found != nil && found.Conversation.ID != "" {
+			if err == nil && found != nil && found.Conversation.ID != "" {
 				details = found
 			} else {
 				nubiClient.AccountID = ""
@@ -201,4 +216,19 @@ func conversationNotFound(accountID string) error {
 		return fmt.Errorf("conversation not found among organisation and environment chats")
 	}
 	return fmt.Errorf("conversation not found for account %s or among organisation and environment chats", accountID)
+}
+
+// isUnauthorized reports whether the server refused the read for lack of
+// access to the account it named.
+func isUnauthorized(err error) bool {
+	var gqlErrs client.GraphQLErrors
+	if !errors.As(err, &gqlErrs) {
+		return false
+	}
+	for _, e := range gqlErrs {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(e.Message)), "unauthorized") {
+			return true
+		}
+	}
+	return false
 }

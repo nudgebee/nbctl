@@ -34,6 +34,10 @@ func resetNubiFlags() {
 		_ = f.Value.Set("false")
 		f.Changed = false
 	}
+	if f := nubiListCmd.Flags().Lookup("scope"); f != nil {
+		_ = f.Value.Set("")
+		f.Changed = false
+	}
 	nubiQueryTimeout = 0
 	if f := nubiGetCmd.Flags().Lookup("session-id"); f != nil {
 		_ = f.Value.Set("")
@@ -1132,4 +1136,124 @@ func TestNubiCmd_List_NoAccount(t *testing.T) {
 	assert.Contains(t, output, "Org chat")
 	require.Len(t, seen, 1)
 	assert.Equal(t, map[string]any{"_is_null": true}, seen[0]["where"].(map[string]any)["account_id"])
+}
+
+// getConvHandler refuses ai_get_conversation_v3 reads that name an account,
+// and serves the conversation to reads with none (an organisation chat).
+func getConvHandler(t *testing.T, sawAccountless *bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var body struct {
+			Variables map[string]any `json:"variables"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		req, _ := body.Variables["request"].(map[string]any)
+		if acct, _ := req["account_id"].(string); acct != "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"message": "unauthorized"}},
+			})
+			return
+		}
+		*sawAccountless = true
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"ai_get_conversation_v3": map[string]any{
+				"conversation": map[string]any{"id": "conv-org", "status": "COMPLETED"},
+				"messages": []map[string]any{{
+					"id": "m1", "status": "COMPLETED", "response": "org answer", "message_type": "generation",
+				}},
+			},
+		}})
+	}
+}
+
+func TestNubiCmd_Get_ProfileAccountUnauthorized_FallsBackToOrgChat(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+
+	var sawAccountless bool
+	defaults := map[string]any{"api-key": "dummy", "username": "u", "account-id": "other-account"}
+	output, err := testutil.RunWithMockServer(getConvHandler(t, &sawAccountless), defaults, nubiCmd,
+		[]string{"nubi", "get", "conv-org", "--output", "json"})
+	require.NoError(t, err)
+	assert.True(t, sawAccountless)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	assert.Equal(t, "conv-org", result["conversation_id"])
+	assert.Equal(t, "", result["account_id"])
+}
+
+func TestNubiCmd_Get_ExplicitAccountUnauthorized_IsReported(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+
+	var sawAccountless bool
+	defaults := map[string]any{"api-key": "dummy", "username": "u", "account-id": "profile-account"}
+	_, err := testutil.RunWithMockServer(getConvHandler(t, &sawAccountless), defaults, nubiCmd,
+		[]string{"nubi", "get", "conv-org", "--account-id", "acct-x"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unauthorized")
+	assert.False(t, sawAccountless)
+}
+
+func listHandler(t *testing.T, where *map[string]any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var body struct {
+			Variables map[string]any `json:"variables"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		*where, _ = body.Variables["where"].(map[string]any)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"llm_conversations": map[string]any{"rows": []map[string]any{
+				{"id": "c1", "title": "org question", "updated_at": "2026-12-01T10:00:00Z", "scope_mode": "tenant"},
+				{"id": "c2", "title": "env question", "updated_at": "2026-12-01T09:00:00Z", "scope_mode": "environment",
+					"environment_id": "11111111-1111-1111-1111-111111111111", "environment_name": "prod"},
+			}},
+		}})
+	}
+}
+
+func TestNubiCmd_List_NoAccount_ShowsScope(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+
+	var where map[string]any
+	defaults := map[string]any{"api-key": "dummy", "username": "u", "account-id": "profile-account"}
+	output, err := testutil.RunWithMockServer(listHandler(t, &where), defaults, nubiCmd,
+		[]string{"nubi", "list", "--no-account"})
+	require.NoError(t, err)
+	assert.Contains(t, output, "SCOPE")
+	assert.Contains(t, output, "organisation")
+	assert.Contains(t, output, "env:prod")
+	assert.Equal(t, map[string]any{"_is_null": true}, where["account_id"])
+	assert.NotContains(t, where, "scope_mode")
+}
+
+func TestNubiCmd_List_ScopeEnvironment_Filters(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+
+	var where map[string]any
+	envID := "11111111-1111-1111-1111-111111111111"
+	defaults := map[string]any{"api-key": "dummy", "username": "u", "account-id": "profile-account"}
+	_, err := testutil.RunWithMockServer(listHandler(t, &where), defaults, nubiCmd,
+		[]string{"nubi", "list", "--scope", "env:" + envID})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"_is_null": true}, where["account_id"])
+	assert.Equal(t, map[string]any{"_eq": "environment"}, where["scope_mode"])
+	assert.Equal(t, map[string]any{"_eq": envID}, where["environment_id"])
+}
+
+func TestNubiCmd_List_ScopeOrg_Filters(t *testing.T) {
+	resetNubiFlags()
+	t.Cleanup(resetNubiFlags)
+
+	var where map[string]any
+	defaults := map[string]any{"api-key": "dummy", "username": "u", "account-id": "profile-account"}
+	_, err := testutil.RunWithMockServer(listHandler(t, &where), defaults, nubiCmd,
+		[]string{"nubi", "list", "--scope", "org"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"_eq": "tenant"}, where["scope_mode"])
+	assert.NotContains(t, where, "environment_id")
 }

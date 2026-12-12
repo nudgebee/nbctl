@@ -160,6 +160,26 @@ type ConversationHistoryItem struct {
 	ID        string
 	Title     string
 	UpdatedAt time.Time
+	// ScopeMode is "tenant" or "environment" for a chat with no account.
+	ScopeMode       string `json:",omitempty"`
+	EnvironmentID   string `json:",omitempty"`
+	EnvironmentName string `json:",omitempty"`
+}
+
+// ScopeLabel names where a chat with no account was asked: the organisation
+// or an environment. It is empty for an account chat.
+func (h ConversationHistoryItem) ScopeLabel() string {
+	switch h.ScopeMode {
+	case ScopeTenant:
+		return "organisation"
+	case ScopeEnvironment:
+		name := h.EnvironmentName
+		if name == "" {
+			name = h.EnvironmentID
+		}
+		return "env:" + name
+	}
+	return ""
 }
 
 func (c *NubiClient) ShowHistory(limit int) ([]ConversationHistoryItem, error) {
@@ -170,6 +190,9 @@ func (c *NubiClient) ShowHistory(limit int) ([]ConversationHistoryItem, error) {
 			  id
 			  title
 			  updated_at
+			  scope_mode
+			  environment_id
+			  environment_name
 			}
 		  }
 		}
@@ -180,18 +203,29 @@ func (c *NubiClient) ShowHistory(limit int) ([]ConversationHistoryItem, error) {
 		// Organisation and environment chats: the ones with no account.
 		accountWhere = map[string]any{"_is_null": true}
 	}
-	req.Var("where", map[string]any{
+	where := map[string]any{
 		"account_id":    accountWhere,
 		"source":        map[string]any{"_eq": "UserInvestigation"},
 		"user_username": map[string]any{"_eq": c.Username},
-	})
+	}
+	if c.AccountID == "" && c.Scope != nil {
+		// Only the organisation's chats, or only one environment's.
+		where["scope_mode"] = map[string]any{"_eq": c.Scope.Mode}
+		if c.Scope.Mode == ScopeEnvironment {
+			where["environment_id"] = map[string]any{"_eq": c.Scope.EnvironmentID}
+		}
+	}
+	req.Var("where", where)
 
 	var respData struct {
 		LlmConversations struct {
 			Rows []struct {
-				ID        string `json:"id"`
-				Title     string `json:"title"`
-				UpdatedAt string `json:"updated_at"`
+				ID              string `json:"id"`
+				Title           string `json:"title"`
+				UpdatedAt       string `json:"updated_at"`
+				ScopeMode       string `json:"scope_mode"`
+				EnvironmentID   string `json:"environment_id"`
+				EnvironmentName string `json:"environment_name"`
 			} `json:"rows"`
 		} `json:"llm_conversations"`
 	}
@@ -207,9 +241,12 @@ func (c *NubiClient) ShowHistory(limit int) ([]ConversationHistoryItem, error) {
 			updatedAt, _ = time.Parse("2006-01-02T15:04:05.999999", conv.UpdatedAt)
 		}
 		history = append(history, ConversationHistoryItem{
-			ID:        conv.ID,
-			Title:     conv.Title,
-			UpdatedAt: updatedAt,
+			ID:              conv.ID,
+			Title:           conv.Title,
+			UpdatedAt:       updatedAt,
+			ScopeMode:       conv.ScopeMode,
+			EnvironmentID:   conv.EnvironmentID,
+			EnvironmentName: conv.EnvironmentName,
 		})
 	}
 

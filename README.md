@@ -704,7 +704,8 @@ nbctl nubi query "Analyze latest deployment logs" --async
 ```bash
 nbctl nubi query "Which services had errors today?" --scope org
 nbctl nubi query "Is anything failing in prod?" --scope env:prod
-nbctl nubi list --no-account
+nbctl nubi list --no-account     # organisation and environment chats, with a SCOPE column
+nbctl nubi list --scope env:prod # only one environment's chats (or --scope org)
 ```
 `nbctl nubi get <conversation-id>` finds these chats too. Follow-ups to them are answered in the web app; the interactive shell works on one account.
 
