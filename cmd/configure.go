@@ -25,14 +25,16 @@ func readInput(prompt string) (string, error) {
 }
 
 var configureCmd = &cobra.Command{
-	Use:   "configure",
-	Short: "Manage nbctl configurations and profiles",
+	Use:     "configure",
+	Aliases: []string{"config"},
+	Short:   "Manage nbctl configurations, profiles and scope",
 	Long: `The configure command allows you to set up and manage different profiles for nbctl.
 Each profile can have its own API endpoint, key, username, and default account.
 Use 'nbctl configure add' to create or update a profile.
 Use 'nbctl configure set-current <profile-name>' to switch the active profile.
 Use 'nbctl configure list' to see all configured profiles.
-Use 'nbctl configure current' to see the currently active profile.`,
+Use 'nbctl config use org|env <name>|account <name>' to set what commands work on.
+Use 'nbctl configure current' to see the active profile and scope.`,
 	Run: func(cmd *cobra.Command, args []string) {
 		_ = cmd.Help()
 	},
@@ -94,11 +96,13 @@ var configureAddCmd = &cobra.Command{
 		}
 		profileSettings["username"] = username
 
-		defaultAccount, err := readInput("Enter Default Account ID: ")
+		defaultAccount, err := readInput("Enter Default Account ID (leave empty to pick a scope later with 'nbctl config use'): ")
 		if err != nil {
 			return fmt.Errorf("reading default account ID: %w", err)
 		}
-		profileSettings["account-id"] = defaultAccount
+		if defaultAccount != "" {
+			profileSettings["account-id"] = defaultAccount
+		}
 
 		// Validate the configuration by making a simple API call
 		fmt.Println("Validating configuration...")
@@ -218,20 +222,6 @@ var configureListCmd = &cobra.Command{
 		return nil
 	},
 }
-var configureCurrentCmd = &cobra.Command{
-	Use:   "current",
-	Short: "Show the currently active configuration profile",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		_ = viper.ReadInConfig() // Ensure config is read
-		currentProfile := viper.GetString("current-profile")
-		if currentProfile == "" {
-			fmt.Println("No current profile set. Use 'nbctl configure set-current <profile-name>' or 'nbctl configure add' to create/set one.")
-		} else {
-			fmt.Printf("Current active profile: %s\n", currentProfile)
-		}
-		return nil
-	},
-}
 
 func init() {
 	rootCmd.AddCommand(configureCmd)
@@ -239,4 +229,5 @@ func init() {
 	configureCmd.AddCommand(configureSetCurrentCmd)
 	configureCmd.AddCommand(configureListCmd)
 	configureCmd.AddCommand(configureCurrentCmd)
+	configureCmd.AddCommand(configureUseCmd)
 }

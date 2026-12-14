@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/nudgebee/nbctl/pkg/format"
@@ -15,28 +14,29 @@ var nubiListCmd = &cobra.Command{
 	Use:     "list [account-id]",
 	Aliases: []string{"history"},
 	Short:   "List conversation history",
-	Long:    `Display recent conversation history with IDs, titles, and update timestamps.`,
-	Args:    cobra.MaximumNArgs(1),
+	Long: `Display recent conversations in the current scope (see 'nbctl config current'):
+an account's chats, the organisation's, or one environment's. --scope lists
+another scope's chats instead.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		noAccount, _ := cmd.Flags().GetBool("no-account")
-		scopeValue, _ := cmd.Flags().GetString("scope")
-		hasScope := strings.TrimSpace(scopeValue) != ""
-		if (noAccount || hasScope) && len(args) > 0 {
-			return fmt.Errorf("--no-account and --scope list chats with no account; don't name an account")
+		if len(args) > 0 && cmd.Flags().Changed("scope") {
+			return fmt.Errorf("name the account with --scope account:<name or id> or as an argument, not both")
 		}
-		noAccount = noAccount || hasScope
-		nubiClient, err := initNubiClientWithAccountRequirement(args, !noAccount)
+		nubiClient, err := initNubiClientWithAccountRequirement(args, false)
 		if err != nil {
 			return err
 		}
-		if noAccount {
-			nubiClient.AccountID = ""
-			scope, err := resolveNubiScope(cmd, nubiClient.Client)
-			if err != nil {
+		scope := nbScope{Mode: scopeAccount, ID: nubiClient.AccountID}
+		if len(args) == 0 {
+			if scope, err = resolveScope(cmd, nubiClient.Client); err != nil {
 				return err
 			}
-			nubiClient.Scope = scope
 		}
+		nubiClient.AccountID = ""
+		if scope.IsAccount() {
+			nubiClient.AccountID = scope.ID
+		}
+		nubiClient.Scope = scope.nubiScope()
 
 		limit, _ := cmd.Flags().GetInt("limit")
 		if limit <= 0 {
@@ -53,26 +53,19 @@ var nubiListCmd = &cobra.Command{
 			return nil
 		}
 
-		if !noAccount {
-			format.GetFormat().Print(format.TabularData{
-				Data: history,
-				Fields: []format.TableField{
-					{Header: "ID", Field: "ID"},
-					{Header: "UPDATED AT", Field: "UpdatedAt"},
-					{Header: "TITLE", Field: "Title"},
-				},
-			})
-			return nil
-		}
-		type scopedRow struct {
+		type row struct {
 			ID        string
 			UpdatedAt time.Time
 			Scope     string
 			Title     string
 		}
-		rows := make([]scopedRow, 0, len(history))
+		rows := make([]row, 0, len(history))
 		for _, h := range history {
-			rows = append(rows, scopedRow{ID: h.ID, UpdatedAt: h.UpdatedAt, Scope: h.ScopeLabel(), Title: h.Title})
+			label := h.ScopeLabel()
+			if label == "" {
+				label = scope.Label()
+			}
+			rows = append(rows, row{ID: h.ID, UpdatedAt: h.UpdatedAt, Scope: label, Title: h.Title})
 		}
 		format.GetFormat().Print(format.TabularData{
 			Data: rows,
@@ -89,7 +82,6 @@ var nubiListCmd = &cobra.Command{
 
 func init() {
 	nubiListCmd.Flags().IntVarP(&nubiListLimit, "limit", "l", 10, "Maximum number of conversations to return")
-	nubiListCmd.Flags().Bool("no-account", false, "List organisation and environment chats, which have no account")
-	nubiListCmd.Flags().String("scope", "", "List only the organisation's chats (org) or one environment's (env:<name or id>); implies --no-account")
+	nubiListCmd.Flags().String("scope", "", scopeFlagHelp)
 	nubiCmd.AddCommand(nubiListCmd)
 }

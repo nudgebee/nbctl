@@ -17,12 +17,26 @@ func Reset() {
 	viper.Reset()
 }
 
-// IsConfigured reports whether the settings every API call needs are present.
+// IsConfigured reports whether the settings every API call needs are present:
+// an endpoint, an API key and a scope. The scope is an account, or the
+// organisation or an environment, so a user with no account can use nbctl.
 // username is not required: the API key authenticates on its own.
 func IsConfigured() bool {
 	return viper.GetString("endpoint") != "" &&
 		viper.GetString("api-key") != "" &&
-		viper.GetString("account-id") != ""
+		HasScope()
+}
+
+// HasScope reports whether the profile names a scope: the organisation, an
+// environment, or an account.
+func HasScope() bool {
+	switch strings.ToLower(strings.TrimSpace(viper.GetString("scope"))) {
+	case "org":
+		return true
+	case "env":
+		return viper.GetString("environment-id") != ""
+	}
+	return viper.GetString("account-id") != ""
 }
 
 func InitConfig() {

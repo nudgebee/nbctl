@@ -40,15 +40,13 @@ var nubiQueryCmd = &cobra.Command{
 		}
 
 		nbClient := client.NewClient()
-		scope, err := resolveNubiScope(cmd, nbClient)
+		scope, err := resolveScope(cmd, nbClient)
 		if err != nil {
 			return err
 		}
 		accountID := ""
-		if scope == nil {
-			if accountID, err = resolveAccountID(cmd); err != nil {
-				return err
-			}
+		if scope.IsAccount() {
+			accountID = scope.ID
 		}
 
 		username := viper.GetString("username")
@@ -59,7 +57,7 @@ var nubiQueryCmd = &cobra.Command{
 		endpoint := viper.GetString("endpoint")
 		sessionID := uuid.New().String()
 		nubiClient := nubi.New(nbClient, accountID, username, sessionID, endpoint)
-		nubiClient.Scope = scope
+		nubiClient.Scope = scope.nubiScope()
 
 		var ctx context.Context
 		var cancel context.CancelFunc
@@ -89,6 +87,7 @@ var nubiQueryCmd = &cobra.Command{
 						"error":      fmt.Sprintf("failed to trigger investigation: %v", err),
 						"status":     "ERROR",
 						"account_id": nubiClient.AccountID,
+						"scope":      scope.Label(),
 						"query":      query,
 					}
 					if hint := triggerErrorHint(err, nubiClient.AccountID); hint != "" {
@@ -107,6 +106,7 @@ var nubiQueryCmd = &cobra.Command{
 					"message":    "Investigation triggered asynchronously.",
 					"session_id": nubiClient.SessionID,
 					"account_id": nubiClient.AccountID,
+					"scope":      scope.Label(),
 					"query":      query,
 				})
 				return nil
@@ -169,6 +169,7 @@ var nubiQueryCmd = &cobra.Command{
 						"error":      errMsg,
 						"status":     statusStr,
 						"account_id": nubiClient.AccountID,
+						"scope":      scope.Label(),
 						"session_id": nubiClient.SessionID,
 						"query":      query,
 						"url":        conversationURL,
@@ -228,6 +229,7 @@ var nubiQueryCmd = &cobra.Command{
 						"error":      fmt.Sprintf("error executing query: %v", err),
 						"status":     "ERROR",
 						"account_id": nubiClient.AccountID,
+						"scope":      scope.Label(),
 						"session_id": nubiClient.SessionID,
 						"query":      query,
 						"url":        conversationURL,
@@ -266,6 +268,7 @@ var nubiQueryCmd = &cobra.Command{
 					"error":      fmt.Sprintf("error executing query: %v", err),
 					"status":     "ERROR",
 					"account_id": nubiClient.AccountID,
+					"scope":      scope.Label(),
 					"query":      query,
 				}
 				if hint := triggerErrorHint(err, nubiClient.AccountID); hint != "" {
@@ -296,6 +299,7 @@ var nubiQueryCmd = &cobra.Command{
 
 			result := map[string]interface{}{
 				"account_id":      nubiClient.AccountID,
+				"scope":           scope.Label(),
 				"conversation_id": nubiClient.ConversationID,
 				"session_id":      nubiClient.SessionID,
 				"query":           query,
@@ -340,6 +344,7 @@ var nubiQueryCmd = &cobra.Command{
 			_, _ = fmt.Fprintln(out, grayStyle.Render(metrics))
 		}
 
+		_, _ = fmt.Fprintln(out, grayStyle.Render(fmt.Sprintf("Scope: %s", scope.Label())))
 		_, _ = fmt.Fprintln(out, grayStyle.Render(fmt.Sprintf("Response time: %s", duration)))
 
 		conversationURLText := fmt.Sprintf("For more details: %s", conversationURL)
@@ -417,7 +422,7 @@ func init() {
 	nubiQueryCmd.Flags().BoolVar(&nubiQueryAsync, "async", false, "Trigger query asynchronously without waiting for response")
 	nubiQueryCmd.Flags().DurationVarP(&nubiQueryTimeout, "timeout", "t", 0, "Maximum time to wait for query completion (e.g. 2m, 5m). Default is 0 (no timeout)")
 	nubiQueryCmd.Flags().String("account-id", "", "Account ID to execute the query against")
-	nubiQueryCmd.Flags().String("scope", "", nubiScopeFlagHelp)
+	nubiQueryCmd.Flags().String("scope", "", scopeFlagHelp)
 	nubiCmd.AddCommand(nubiQueryCmd)
 }
 

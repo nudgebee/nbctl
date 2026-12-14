@@ -157,6 +157,30 @@ func TestIsConfigured(t *testing.T) {
 		assert.False(t, IsConfigured())
 	})
 
+	t.Run("an organisation or environment scope needs no account", func(t *testing.T) {
+		defer WithViper(map[string]any{
+			"endpoint": "http://test.com", "api-key": "test-key", "account-id": "", "scope": "org",
+		})()
+		assert.True(t, IsConfigured())
+	})
+
+	t.Run("an environment scope needs its id", func(t *testing.T) {
+		defer WithViper(map[string]any{
+			"endpoint": "http://test.com", "api-key": "test-key", "account-id": "", "scope": "env", "environment-id": "",
+		})()
+		assert.False(t, IsConfigured())
+		viper.Set("environment-id", "env-1")
+		defer viper.Set("environment-id", "")
+		assert.True(t, IsConfigured())
+	})
+
+	t.Run("no scope and no account is not configured", func(t *testing.T) {
+		defer WithViper(map[string]any{
+			"endpoint": "http://test.com", "api-key": "test-key", "account-id": "", "scope": "",
+		})()
+		assert.False(t, IsConfigured())
+	})
+
 	t.Run("returns true when username is missing", func(t *testing.T) {
 		defer WithViper(map[string]any{
 			"endpoint":   "http://test.com",

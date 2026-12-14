@@ -30,10 +30,6 @@ func resetNubiFlags() {
 		_ = f.Value.Set("")
 		f.Changed = false
 	}
-	if f := nubiListCmd.Flags().Lookup("no-account"); f != nil {
-		_ = f.Value.Set("false")
-		f.Changed = false
-	}
 	if f := nubiListCmd.Flags().Lookup("scope"); f != nil {
 		_ = f.Value.Set("")
 		f.Changed = false
@@ -946,7 +942,7 @@ func TestNubiCmd_Get_NotFound_JSON(t *testing.T) {
 	}
 	_, err := testutil.RunWithSimpleGraphQL(emptyResponse, nubiCmd, []string{"nubi", "get", "conv-missing", "-o", "json"})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "conversation not found for account dummy-account")
+	assert.Contains(t, err.Error(), "conversation not found in account dummy-account or organisation and environment chats")
 }
 
 func TestNubiCmd_SyncQuery_SessionIdDiffersFromConversationId(t *testing.T) {
@@ -1021,19 +1017,21 @@ func TestNubiCmd_SyncQuery_SessionIdDiffersFromConversationId(t *testing.T) {
 	assert.Nil(t, pollRequest["conversation_id"])
 }
 
-func TestParseNubiScope(t *testing.T) {
+func TestParseScope(t *testing.T) {
 	for value, want := range map[string][2]string{
-		"org":             {"tenant", ""},
-		"Tenant":          {"tenant", ""},
-		"env:prod":        {"environment", "prod"},
-		"environment: qa": {"environment", "qa"},
+		"org":               {"tenant", ""},
+		"Tenant":            {"tenant", ""},
+		"env:prod":          {"environment", "prod"},
+		"environment: qa":   {"environment", "qa"},
+		"account:k8s-dev":   {"account", "k8s-dev"},
+		"Account: k8s prod": {"account", "k8s prod"},
 	} {
-		mode, env, err := parseNubiScope(value)
+		mode, ref, err := parseScope(value)
 		require.NoError(t, err, value)
-		assert.Equal(t, want, [2]string{mode, env}, value)
+		assert.Equal(t, want, [2]string{mode, ref}, value)
 	}
-	for _, value := range []string{"account", "env:", "prod", "cluster:x"} {
-		_, _, err := parseNubiScope(value)
+	for _, value := range []string{"account", "account:", "env:", "prod", "cluster:x"} {
+		_, _, err := parseScope(value)
 		assert.Error(t, err, value)
 	}
 }
@@ -1124,18 +1122,19 @@ func TestNubiCmd_Get_OrganisationChat(t *testing.T) {
 	assert.NotContains(t, seen[len(seen)-1]["request"], "account_id")
 }
 
-func TestNubiCmd_List_NoAccount(t *testing.T) {
+func TestNubiCmd_List_ProfileScopeOrg(t *testing.T) {
 	resetNubiFlags()
 	t.Cleanup(resetNubiFlags)
 	var seen []map[string]any
 	handler := graphQLRecorder(t, map[string]any{"llm_conversations": map[string]any{"rows": []map[string]any{{"id": "c1", "title": "Org chat", "updated_at": "2026-12-04T10:00:00Z"}}}}, &seen)
 
-	defaults := map[string]any{"api-key": "dummy", "username": "dummy-user", "account-id": "dummy-account"}
-	output, err := testutil.RunWithMockServer(handler, defaults, nubiCmd, []string{"nubi", "list", "--no-account"})
+	defaults := map[string]any{"api-key": "dummy", "username": "dummy-user", "account-id": "dummy-account", "scope": "org"}
+	output, err := testutil.RunWithMockServer(handler, defaults, nubiCmd, []string{"nubi", "list"})
 	require.NoError(t, err)
 	assert.Contains(t, output, "Org chat")
 	require.Len(t, seen, 1)
 	assert.Equal(t, map[string]any{"_is_null": true}, seen[0]["where"].(map[string]any)["account_id"])
+	assert.Equal(t, map[string]any{"_eq": "tenant"}, seen[0]["where"].(map[string]any)["scope_mode"])
 }
 
 // getConvHandler refuses ai_get_conversation_v3 reads that name an account,
@@ -1219,20 +1218,21 @@ func listHandler(t *testing.T, where *map[string]any) http.HandlerFunc {
 	}
 }
 
-func TestNubiCmd_List_NoAccount_ShowsScope(t *testing.T) {
+func TestNubiCmd_List_ProfileScopeEnv_ShowsScope(t *testing.T) {
 	resetNubiFlags()
 	t.Cleanup(resetNubiFlags)
 
 	var where map[string]any
-	defaults := map[string]any{"api-key": "dummy", "username": "u", "account-id": "profile-account"}
+	defaults := map[string]any{"api-key": "dummy", "username": "u", "account-id": "profile-account",
+		"scope": "env", "environment-id": "11111111-1111-1111-1111-111111111111", "environment-name": "prod"}
 	output, err := testutil.RunWithMockServer(listHandler(t, &where), defaults, nubiCmd,
-		[]string{"nubi", "list", "--no-account"})
+		[]string{"nubi", "list"})
 	require.NoError(t, err)
 	assert.Contains(t, output, "SCOPE")
-	assert.Contains(t, output, "organisation")
 	assert.Contains(t, output, "env:prod")
 	assert.Equal(t, map[string]any{"_is_null": true}, where["account_id"])
-	assert.NotContains(t, where, "scope_mode")
+	assert.Equal(t, map[string]any{"_eq": "environment"}, where["scope_mode"])
+	assert.Equal(t, map[string]any{"_eq": "11111111-1111-1111-1111-111111111111"}, where["environment_id"])
 }
 
 func TestNubiCmd_List_ScopeEnvironment_Filters(t *testing.T) {

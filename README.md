@@ -101,7 +101,7 @@ This command interactively guides you through setting up a new configuration pro
 *   **Nudgebee API Endpoint**: The URL of the Nudgebee API (e.g., `https://api.nudgebee.com`).
 *   **Nudgebee API Key**: Your personal API token (`sk-nb-…`), created under **Settings → API Tokens**. `nbctl` sends it directly as a Bearer token on every request. Tokens created before direct token auth was supported are rejected with a 401 and must be recreated.
 *   **Nudgebee Username**: Your Nudgebee account username (e.g., your email). Optional: used by `nubi` and `mcp`, not needed to authenticate.
-*   **Default Account ID**: The ID of the Nudgebee account you wish to interact with by default.
+*   **Default Account ID**: The ID of the Nudgebee account you wish to interact with by default. Leave it empty if you work on the organisation or an environment, and pick a scope with `nbctl config use`.
 
 After collecting the information, `nbctl` will attempt to validate your credentials by making a test API call.
 
@@ -131,14 +131,28 @@ Example:
 nbctl configure list
 ```
 
-#### `nbctl configure current`
+#### `nbctl config use org | env <name or id> | account <name or id>`
 
-Shows the name of the currently active configuration profile.
-
-Example:
+Sets what commands work on when they are not told otherwise: the whole organisation, one environment, or one account. Names are matched ignoring case. `config` is short for `configure`.
 
 ```bash
-nbctl configure current
+nbctl config use env prod
+nbctl config use account k8s-dev
+nbctl config use org
+```
+
+Nubi chats (`nubi query`, `nubi list`, `nubi get`) follow the scope. Commands about one account (logs, metrics, k8s, …) use the profile's account; when the scope is the organisation or an environment that is the account set last, and they say so on stderr, for example `Using account:k8s-dev (current scope is env:prod)`. Any scope-aware command takes `--scope org|env:<name or id>|account:<name or id>` to override the scope once; `--account-id` still works.
+
+#### `nbctl configure current`
+
+Shows the active profile, its endpoint, the scope commands work on, and the account commands about one account use.
+
+```bash
+$ nbctl config current
+Profile:  dev
+Endpoint: https://dev.example.com
+Scope:    env:prod
+Account:  account:k8s-dev (for commands about one account)
 ```
 
 ### Configuration File Location
@@ -700,14 +714,15 @@ nbctl nubi ask "How many pods are running?"
 nbctl nubi query "Analyze latest deployment logs" --async
 ```
 
-*Ask about the whole organisation or one environment (no account; needs the Ask Nubi scope feature on for your organisation):*
+*Ask about the whole organisation or one environment (needs the Ask Nubi scope feature on for your organisation):*
 ```bash
-nbctl nubi query "Which services had errors today?" --scope org
-nbctl nubi query "Is anything failing in prod?" --scope env:prod
-nbctl nubi list --no-account     # organisation and environment chats, with a SCOPE column
-nbctl nubi list --scope env:prod # only one environment's chats (or --scope org)
+nbctl config use env prod                           # from now on, chats are about prod
+nbctl nubi query "Is anything failing?"
+nbctl nubi list                                     # prod's chats
+nbctl nubi query "Which services had errors today?" --scope org   # just this once
+nbctl nubi list --scope account:k8s-dev
 ```
-`nbctl nubi get <conversation-id>` finds these chats too. Follow-ups to them are answered in the web app; the interactive shell works on one account.
+`nbctl nubi get <conversation-id>` finds a chat in any scope. Follow-ups to organisation and environment chats are answered in the web app; the interactive shell works on one account.
 
 *Single query mode (JSON output):*
 ```bash
