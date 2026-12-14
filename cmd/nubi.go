@@ -57,7 +57,7 @@ var nubiCmd = &cobra.Command{
 		if len(args) > 0 {
 			accountID = args[0]
 		} else {
-			accountID = viper.GetString("account-id")
+			accountID = keptAccountID(cmd)
 		}
 
 		if accountID == "" {
@@ -612,7 +612,7 @@ func initNubiClientWithAccountRequirement(args []string, requireAccount bool) (*
 	if len(args) > 0 {
 		accountID = args[0]
 	} else {
-		accountID = viper.GetString("account-id")
+		accountID = profileAccount().ID
 	}
 
 	if requireAccount && accountID == "" {

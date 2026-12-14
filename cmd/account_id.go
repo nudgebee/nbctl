@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 // resolveAccountID returns the account-id for the current invocation. It
@@ -17,13 +16,18 @@ func resolveAccountID(cmd *cobra.Command) (string, error) {
 		accountID = ""
 	}
 	if accountID == "" {
-		accountID = viper.GetString("account-id")
+		accountID = profileAccount().ID
+		if accountID != "" {
+			noteKeptAccount(cmd)
+		}
 	}
 	if accountID == "" {
-		return "", fmt.Errorf("account-id is required; set it in your profile with `nbctl configure add` or pass --account-id")
+		return "", errNoAccount
 	}
 	return accountID, nil
 }
+
+var errNoAccount = fmt.Errorf("this command works on one account; pass --account-id or run `nbctl config use account <name or id>`")
 
 // resolveAccountIDWithPositional returns the account-id prioritizing an explicit
 // --account-id flag (if set), followed by a positional argument, and falling

@@ -192,15 +192,98 @@ func TestNubiClient_GetConversation_ParameterIsolation(t *testing.T) {
 	c.SessionID = "sess-uuid-456"
 	_, _, _, _, _, _, err := c.GetConversation(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, "sess-uuid-456", capturedVars["sessionId"])
-	assert.Nil(t, capturedVars["conversationId"])
+	request := capturedVars["request"].(map[string]any)
+	assert.Equal(t, "sess-uuid-456", request["session_id"])
+	assert.Nil(t, request["conversation_id"])
+	assert.Equal(t, "test-account", request["account_id"])
 	assert.Equal(t, "conv-resolved-123", c.ConversationID)
 
 	// 2. Subsequent call now has ConversationID populated, only conversationId should be sent
 	_, _, _, _, _, _, err = c.GetConversation(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, "conv-resolved-123", capturedVars["conversationId"])
-	assert.Nil(t, capturedVars["sessionId"])
+	request = capturedVars["request"].(map[string]any)
+	assert.Equal(t, "conv-resolved-123", request["conversation_id"])
+	assert.Nil(t, request["session_id"])
+}
+
+// captureVariables answers every request with resp and keeps the variables of the last one.
+func captureVariables(t *testing.T, resp map[string]any, captured *map[string]any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		*captured = body.Variables
+		require.NoError(t, json.NewEncoder(w).Encode(resp))
+	}
+}
+
+// A chat with no account starts with its scope and no account_id; an account
+// chat is unchanged.
+func TestNubiClient_TriggerInvestigation_Scope(t *testing.T) {
+	var vars map[string]any
+	c, teardown := newTestNubiClient(captureVariables(t, map[string]any{"data": map[string]any{"ai_execute_investigation": map[string]any{}}}, &vars))
+	defer teardown()
+
+	require.NoError(t, c.TriggerInvestigation(context.Background(), "q"))
+	assert.Equal(t, map[string]any{"account_id": "test-account", "query": "q", "session_id": "test-session", "async": true}, vars["request"])
+
+	c.AccountID = ""
+	c.Scope = &Scope{Mode: ScopeEnvironment, EnvironmentID: "env-1"}
+	require.NoError(t, c.TriggerInvestigation(context.Background(), "q"))
+	assert.Equal(t, map[string]any{
+		"query": "q", "session_id": "test-session", "async": true,
+		"config": map[string]any{"scope": map[string]any{"mode": "environment", "environment_id": "env-1"}},
+	}, vars["request"])
+}
+
+// A chat with no account is read with no account_id.
+func TestNubiClient_GetConversation_NoAccount(t *testing.T) {
+	var vars map[string]any
+	c, teardown := newTestNubiClient(captureVariables(t, map[string]any{"data": map[string]any{"ai_get_conversation_v3": map[string]any{}}}, &vars))
+	defer teardown()
+	c.AccountID = ""
+	c.ConversationID = "conv-1"
+
+	_, err := c.GetConversationMessages("conv-1")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"conversation_id": "conv-1"}, vars["request"])
+}
+
+func TestNubiClient_ShowHistory_NoAccount(t *testing.T) {
+	var vars map[string]any
+	c, teardown := newTestNubiClient(captureVariables(t, map[string]any{"data": map[string]any{"llm_conversations": map[string]any{"rows": []any{}}}}, &vars))
+	defer teardown()
+	c.AccountID = ""
+
+	_, err := c.ShowHistory(5)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"_is_null": true}, vars["where"].(map[string]any)["account_id"])
+}
+
+// Usage metrics are read by account: a chat with no account asks for none.
+func TestNubiClient_GetUsageMetrics_NoAccount(t *testing.T) {
+	c, teardown := newTestNubiClient(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("no request expected")
+	})
+	defer teardown()
+	c.AccountID = ""
+
+	metrics, err := c.GetUsageMetrics(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, metrics)
+}
+
+func TestNubiClient_ConversationURL(t *testing.T) {
+	c := New(nil, "acc-1", "u", "s", "https://app.example/")
+	assert.Equal(t, "https://app.example/ask-nudgebee?conversation_id=c1&accountId=acc-1", c.ConversationURL("c1"))
+
+	c.AccountID = ""
+	c.Scope = &Scope{Mode: ScopeTenant}
+	assert.Equal(t, "https://app.example/ask-nudgebee?conversation_id=c1&scope=tenant", c.ConversationURL("c1"))
+
+	c.Scope = &Scope{Mode: ScopeEnvironment, EnvironmentID: "env-1"}
+	assert.Equal(t, "https://app.example/ask-nudgebee?conversation_id=c1&scope=environment&environmentId=env-1", c.ConversationURL("c1"))
 }
 
 func TestNubiClient_SendFollowupResponse(t *testing.T) {
@@ -665,7 +748,7 @@ func TestNubiClient_GetConversationDetails_SessionID(t *testing.T) {
 				Variables map[string]any `json:"variables"`
 			}
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-			assert.Equal(t, "sess-123", body.Variables["sessionId"])
+			assert.Equal(t, "sess-123", body.Variables["request"].(map[string]any)["session_id"])
 
 			resp := map[string]any{
 				"data": map[string]any{
@@ -702,7 +785,7 @@ func TestNubiClient_GetConversationDetails_SessionID(t *testing.T) {
 
 			if callCount == 1 {
 				// First call with conversationId returns empty conversation
-				assert.Equal(t, "conv-not-found", body.Variables["conversationId"])
+				assert.Equal(t, "conv-not-found", body.Variables["request"].(map[string]any)["conversation_id"])
 				resp := map[string]any{
 					"data": map[string]any{
 						"ai_get_conversation_v3": map[string]any{
@@ -715,7 +798,7 @@ func TestNubiClient_GetConversationDetails_SessionID(t *testing.T) {
 			}
 
 			// Second call with sessionId succeeds
-			assert.Equal(t, "sess-fallback", body.Variables["sessionId"])
+			assert.Equal(t, "sess-fallback", body.Variables["request"].(map[string]any)["session_id"])
 			resp := map[string]any{
 				"data": map[string]any{
 					"ai_get_conversation_v3": map[string]any{

@@ -39,9 +39,14 @@ var nubiQueryCmd = &cobra.Command{
 			return fmt.Errorf("query cannot be empty")
 		}
 
-		accountID, err := resolveAccountID(cmd)
+		nbClient := client.NewClient()
+		scope, err := resolveScope(cmd, nbClient)
 		if err != nil {
 			return err
+		}
+		accountID := ""
+		if scope.IsAccount() {
+			accountID = scope.ID
 		}
 
 		username := viper.GetString("username")
@@ -51,7 +56,8 @@ var nubiQueryCmd = &cobra.Command{
 
 		endpoint := viper.GetString("endpoint")
 		sessionID := uuid.New().String()
-		nubiClient := nubi.New(client.NewClient(), accountID, username, sessionID, endpoint)
+		nubiClient := nubi.New(nbClient, accountID, username, sessionID, endpoint)
+		nubiClient.Scope = scope.nubiScope()
 
 		var ctx context.Context
 		var cancel context.CancelFunc
@@ -81,6 +87,7 @@ var nubiQueryCmd = &cobra.Command{
 						"error":      fmt.Sprintf("failed to trigger investigation: %v", err),
 						"status":     "ERROR",
 						"account_id": nubiClient.AccountID,
+						"scope":      scope.Label(),
 						"query":      query,
 					}
 					if hint := triggerErrorHint(err, nubiClient.AccountID); hint != "" {
@@ -99,6 +106,7 @@ var nubiQueryCmd = &cobra.Command{
 					"message":    "Investigation triggered asynchronously.",
 					"session_id": nubiClient.SessionID,
 					"account_id": nubiClient.AccountID,
+					"scope":      scope.Label(),
 					"query":      query,
 				})
 				return nil
@@ -145,16 +153,15 @@ var nubiQueryCmd = &cobra.Command{
 					errMsg = "Request canceled."
 				}
 
-				endpointURL := strings.TrimSuffix(nubiClient.Endpoint, "/")
 				refID := nubiClient.ConversationID
 				if refID == "" {
 					refID = nubiClient.SessionID
 				}
-				conversationURL := fmt.Sprintf("%s/ask-nudgebee?accountId=%s&conversation_id=%s", endpointURL, nubiClient.AccountID, refID)
+				conversationURL := nubiClient.ConversationURL(refID)
 
-				recoveryHint := fmt.Sprintf("The investigation was triggered server-side. Retrieve results using 'nbctl nubi get %s --account-id %s' or increase timeout using '--timeout'.", refID, nubiClient.AccountID)
+				recoveryHint := fmt.Sprintf("The investigation was triggered server-side. Retrieve results using 'nbctl nubi get %s%s' or increase timeout using '--timeout'.", refID, nubiAccountFlag(nubiClient))
 				if refID == nubiClient.SessionID {
-					recoveryHint = fmt.Sprintf("The investigation was triggered server-side. Retrieve results using 'nbctl nubi get --session-id %s --account-id %s' or increase timeout using '--timeout'.", refID, nubiClient.AccountID)
+					recoveryHint = fmt.Sprintf("The investigation was triggered server-side. Retrieve results using 'nbctl nubi get --session-id %s%s' or increase timeout using '--timeout'.", refID, nubiAccountFlag(nubiClient))
 				}
 
 				if format.GetFormat().Get() == "json" {
@@ -162,6 +169,7 @@ var nubiQueryCmd = &cobra.Command{
 						"error":      errMsg,
 						"status":     statusStr,
 						"account_id": nubiClient.AccountID,
+						"scope":      scope.Label(),
 						"session_id": nubiClient.SessionID,
 						"query":      query,
 						"url":        conversationURL,
@@ -185,10 +193,7 @@ var nubiQueryCmd = &cobra.Command{
 				}
 				_, _ = fmt.Fprintf(out, "  %s %s\n", boldStyle.Render("Session ID:"), nubiClient.SessionID)
 
-				accountFlag := ""
-				if nubiClient.AccountID != "" {
-					accountFlag = fmt.Sprintf(" --account-id %s", nubiClient.AccountID)
-				}
+				accountFlag := nubiAccountFlag(nubiClient)
 				_, _ = fmt.Fprintln(out, grayStyle.Render("\nTo retrieve the response once completed:"))
 				if nubiClient.ConversationID != "" {
 					_, _ = fmt.Fprintf(out, "  nbctl nubi get %s%s\n", nubiClient.ConversationID, accountFlag)
@@ -208,16 +213,15 @@ var nubiQueryCmd = &cobra.Command{
 
 			// If polling failed after triggering investigation, provide recovery information
 			if nubiClient.SessionID != "" && !strings.Contains(err.Error(), "triggering investigation") {
-				endpointURL := strings.TrimSuffix(nubiClient.Endpoint, "/")
 				refID := nubiClient.ConversationID
 				if refID == "" {
 					refID = nubiClient.SessionID
 				}
-				conversationURL := fmt.Sprintf("%s/ask-nudgebee?accountId=%s&conversation_id=%s", endpointURL, nubiClient.AccountID, refID)
+				conversationURL := nubiClient.ConversationURL(refID)
 
-				recoveryHint := fmt.Sprintf("The investigation was triggered server-side. Retrieve results using 'nbctl nubi get %s --account-id %s'.", refID, nubiClient.AccountID)
+				recoveryHint := fmt.Sprintf("The investigation was triggered server-side. Retrieve results using 'nbctl nubi get %s%s'.", refID, nubiAccountFlag(nubiClient))
 				if refID == nubiClient.SessionID {
-					recoveryHint = fmt.Sprintf("The investigation was triggered server-side. Retrieve results using 'nbctl nubi get --session-id %s --account-id %s'.", refID, nubiClient.AccountID)
+					recoveryHint = fmt.Sprintf("The investigation was triggered server-side. Retrieve results using 'nbctl nubi get --session-id %s%s'.", refID, nubiAccountFlag(nubiClient))
 				}
 
 				if format.GetFormat().Get() == "json" {
@@ -225,6 +229,7 @@ var nubiQueryCmd = &cobra.Command{
 						"error":      fmt.Sprintf("error executing query: %v", err),
 						"status":     "ERROR",
 						"account_id": nubiClient.AccountID,
+						"scope":      scope.Label(),
 						"session_id": nubiClient.SessionID,
 						"query":      query,
 						"url":        conversationURL,
@@ -248,10 +253,7 @@ var nubiQueryCmd = &cobra.Command{
 				}
 				_, _ = fmt.Fprintf(out, "  %s %s\n", boldStyle.Render("Session ID:"), nubiClient.SessionID)
 
-				accountFlag := ""
-				if nubiClient.AccountID != "" {
-					accountFlag = fmt.Sprintf(" --account-id %s", nubiClient.AccountID)
-				}
+				accountFlag := nubiAccountFlag(nubiClient)
 				_, _ = fmt.Fprintln(out, grayStyle.Render("\nTo retrieve the response once completed:"))
 				if nubiClient.ConversationID != "" {
 					_, _ = fmt.Fprintf(out, "  nbctl nubi get %s%s\n", nubiClient.ConversationID, accountFlag)
@@ -266,6 +268,7 @@ var nubiQueryCmd = &cobra.Command{
 					"error":      fmt.Sprintf("error executing query: %v", err),
 					"status":     "ERROR",
 					"account_id": nubiClient.AccountID,
+					"scope":      scope.Label(),
 					"query":      query,
 				}
 				if hint := triggerErrorHint(err, nubiClient.AccountID); hint != "" {
@@ -282,8 +285,7 @@ var nubiQueryCmd = &cobra.Command{
 			return fmt.Errorf("error executing query: %w", err)
 		}
 
-		endpointURL := strings.TrimSuffix(nubiClient.Endpoint, "/")
-		conversationURL := fmt.Sprintf("%s/ask-nudgebee?accountId=%s&conversation_id=%s", endpointURL, nubiClient.AccountID, nubiClient.ConversationID)
+		conversationURL := nubiClient.ConversationURL(nubiClient.ConversationID)
 
 		if format.GetFormat().Get() == "json" {
 			metrics, _ := nubiClient.GetUsageMetrics(ctx)
@@ -297,6 +299,7 @@ var nubiQueryCmd = &cobra.Command{
 
 			result := map[string]interface{}{
 				"account_id":      nubiClient.AccountID,
+				"scope":           scope.Label(),
 				"conversation_id": nubiClient.ConversationID,
 				"session_id":      nubiClient.SessionID,
 				"query":           query,
@@ -320,7 +323,11 @@ var nubiQueryCmd = &cobra.Command{
 
 		if status == "WAITING" {
 			_, _ = fmt.Fprintln(out, response)
-			_, _ = fmt.Fprintln(out, grayStyle.Render(fmt.Sprintf("\nNote: Nubi is waiting for a followup response. To continue interactively, run 'nbctl nubi' and switch to this conversation using:\n  /conversation %s\nOr visit the URL below.", nubiClient.ConversationID)))
+			if nubiClient.AccountID == "" {
+				_, _ = fmt.Fprintln(out, grayStyle.Render("\nNote: Nubi is waiting for a followup response. Answer it at the URL below."))
+			} else {
+				_, _ = fmt.Fprintln(out, grayStyle.Render(fmt.Sprintf("\nNote: Nubi is waiting for a followup response. To continue interactively, run 'nbctl nubi' and switch to this conversation using:\n  /conversation %s\nOr visit the URL below.", nubiClient.ConversationID)))
+			}
 		} else {
 			rendered, err := renderMarkdown(response)
 			if err != nil {
@@ -337,6 +344,7 @@ var nubiQueryCmd = &cobra.Command{
 			_, _ = fmt.Fprintln(out, grayStyle.Render(metrics))
 		}
 
+		_, _ = fmt.Fprintln(out, grayStyle.Render(fmt.Sprintf("Scope: %s", scope.Label())))
 		_, _ = fmt.Fprintln(out, grayStyle.Render(fmt.Sprintf("Response time: %s", duration)))
 
 		conversationURLText := fmt.Sprintf("For more details: %s", conversationURL)
@@ -414,6 +422,7 @@ func init() {
 	nubiQueryCmd.Flags().BoolVar(&nubiQueryAsync, "async", false, "Trigger query asynchronously without waiting for response")
 	nubiQueryCmd.Flags().DurationVarP(&nubiQueryTimeout, "timeout", "t", 0, "Maximum time to wait for query completion (e.g. 2m, 5m). Default is 0 (no timeout)")
 	nubiQueryCmd.Flags().String("account-id", "", "Account ID to execute the query against")
+	nubiQueryCmd.Flags().String("scope", "", scopeFlagHelp)
 	nubiCmd.AddCommand(nubiQueryCmd)
 }
 
@@ -421,8 +430,20 @@ func triggerErrorHint(err error, accountID string) string {
 	if err == nil {
 		return ""
 	}
+	if strings.Contains(strings.ToLower(err.Error()), "scope_") {
+		return "Organisation and environment chats need the Ask Nubi scope feature on for your organisation, and an environment you can read."
+	}
 	if strings.Contains(strings.ToLower(err.Error()), "user does not have access") {
 		return fmt.Sprintf("User does not have access to account %s. Verify the account ID or assign an account role via 'nbctl auth assign-role'.", accountID)
 	}
 	return ""
+}
+
+// nubiAccountFlag is the --account-id a follow-up command needs to find this
+// conversation again; a chat with no account is found without one.
+func nubiAccountFlag(c *nubi.NubiClient) string {
+	if c.AccountID == "" {
+		return ""
+	}
+	return " --account-id " + c.AccountID
 }
