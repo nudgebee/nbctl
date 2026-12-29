@@ -10,32 +10,36 @@ import (
 )
 
 var workflowReplayCmd = &cobra.Command{
-	Use:   "replay <execution-id>",
+	Use:   "replay <workflow-id> <execution-id>",
 	Short: "Replay a previous or failed workflow execution",
-	Args:  cobra.ExactArgs(1),
+	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		executionID := strings.TrimSpace(args[0])
-		if executionID == "" {
-			return fmt.Errorf("execution-id cannot be empty")
+		workflowID, executionID := strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
+		if workflowID == "" || executionID == "" {
+			return fmt.Errorf("workflow-id and execution-id cannot be empty")
+		}
+		accountID, err := resolveAccountID(cmd)
+		if err != nil {
+			return err
 		}
 		req := client.NewRequest(`
 			mutation ReplayWorkflowExecution($request: WorkflowRetriggerRequest!) {
 				workflow_replay_execution(request: $request) {
+					id
 					execution_id
-					status
-					message
 				}
 			}
 		`)
 		req.Var("request", map[string]any{
+			"account_id":   accountID,
+			"workflow_id":  workflowID,
 			"execution_id": executionID,
 		})
 
 		var respData struct {
 			WorkflowReplayExecution struct {
+				WorkflowID  string `json:"id"`
 				ExecutionID string `json:"execution_id"`
-				Status      string `json:"status"`
-				Message     string `json:"message"`
 			} `json:"workflow_replay_execution"`
 		}
 
@@ -50,4 +54,5 @@ var workflowReplayCmd = &cobra.Command{
 
 func init() {
 	workflowCmd.AddCommand(workflowReplayCmd)
+	workflowReplayCmd.Flags().String("account-id", "", "Account ID (overrides profile)")
 }

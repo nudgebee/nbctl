@@ -622,32 +622,6 @@ func TestNubiCmd_Tools(t *testing.T) {
 	assert.Contains(t, output, "Get Kubernetes resources")
 }
 
-func TestNubiCmd_Functions(t *testing.T) {
-	resetNubiFlags()
-	viper.Set("username", "test-user")
-	viper.Set("account-id", "test-account-id")
-	t.Cleanup(resetNubiFlags)
-
-	mockResponse := map[string]interface{}{
-		"llm_functions": map[string]interface{}{
-			"rows": []map[string]interface{}{
-				{
-					"name":        "analyze_logs",
-					"description": "Analyze pod log streams",
-					"status":      "active",
-					"variables":   []string{"namespace", "pod_name"},
-				},
-			},
-		},
-	}
-
-	output, err := testutil.RunWithSimpleGraphQL(mockResponse, nubiCmd, []string{"nubi", "functions"})
-	require.NoError(t, err)
-
-	assert.Contains(t, output, "analyze_logs")
-	assert.Contains(t, output, "Analyze pod log streams")
-}
-
 func TestNubiCmd_Playbooks(t *testing.T) {
 	resetNubiFlags()
 	viper.Set("username", "test-user")

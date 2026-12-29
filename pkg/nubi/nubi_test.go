@@ -606,30 +606,6 @@ func TestNubiClient_ListWithAccountFallback_DisallowedQuery(t *testing.T) {
 	assert.Contains(t, err.Error(), "invalid or disallowed query name")
 }
 
-func TestNubiClient_ListFunctions(t *testing.T) {
-	handler := func(w http.ResponseWriter, r *http.Request) {
-		resp := map[string]any{
-			"data": map[string]any{
-				"llm_functions": map[string]any{
-					"rows": []map[string]any{
-						{"name": "func1", "description": "desc1"},
-					},
-				},
-			},
-		}
-		require.NoError(t, json.NewEncoder(w).Encode(resp))
-	}
-
-	c, teardown := newTestNubiClient(handler)
-	defer teardown()
-
-	functions, err := c.ListFunctions()
-	assert.NoError(t, err)
-	assert.Len(t, functions, 1)
-	assert.Equal(t, "func1", functions[0].Name)
-	assert.Equal(t, "desc1", functions[0].Description)
-}
-
 func TestNubiClient_GetConversationDetails(t *testing.T) {
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{

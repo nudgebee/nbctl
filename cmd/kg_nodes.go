@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"fmt"
+
 	"github.com/nudgebee/nbctl/pkg/client"
 	"github.com/nudgebee/nbctl/pkg/format"
 	"github.com/spf13/cobra"
@@ -12,49 +14,59 @@ var kgNodesCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		query, _ := cmd.Flags().GetString("query")
 		nodeType, _ := cmd.Flags().GetString("type")
+		namespace, _ := cmd.Flags().GetString("namespace")
 		limit, _ := cmd.Flags().GetInt("limit")
 
-		graphqlClient := client.NewClient()
+		request := map[string]any{"limit": limit}
+		if query != "" {
+			request["name_pattern"] = "%" + escapeLike(query) + "%"
+		}
+		if nodeType != "" {
+			request["node_types"] = []string{nodeType}
+		}
+		if namespace != "" {
+			request["namespace"] = namespace
+		}
 
 		req := client.NewRequest(`
-			query ListKgNodes($query: String, $nodeType: String, $limit: Int) {
-				kg_list_nodes(query: $query, node_type: $nodeType, limit: $limit) {
-					nodes {
-						id
-						name
-						type
-						namespace
-						account_id
+			query ListKgNodes($request: kg_search_nodes_input!) {
+				kg_list_nodes(request: $request) {
+					data {
+						total_count
+						nodes {
+							id
+							name
+							node_type
+							namespace
+							cloud_account_id
+						}
 					}
 				}
 			}
 		`)
-		if query != "" {
-			req.Var("query", query)
-		}
-		if nodeType != "" {
-			req.Var("nodeType", nodeType)
-		}
-		req.Var("limit", limit)
+		req.Var("request", request)
 
 		var respData struct {
 			KgListNodes struct {
-				Nodes []struct {
-					ID        string `json:"id"`
-					Name      string `json:"name"`
-					Type      string `json:"type"`
-					Namespace string `json:"namespace"`
-					AccountID string `json:"account_id"`
-				} `json:"nodes"`
+				Data struct {
+					TotalCount int `json:"total_count"`
+					Nodes      []struct {
+						ID        string `json:"id"`
+						Name      string `json:"name"`
+						Type      string `json:"node_type"`
+						Namespace string `json:"namespace"`
+						AccountID string `json:"cloud_account_id"`
+					} `json:"nodes"`
+				} `json:"data"`
 			} `json:"kg_list_nodes"`
 		}
-
-		if err := graphqlClient.Run(cmd.Context(), req, &respData); err != nil {
+		if err := client.NewClient().Run(cmd.Context(), req, &respData); err != nil {
 			return err
 		}
+		result := respData.KgListNodes.Data
 
-		table := format.TabularData{
-			Data: respData.KgListNodes.Nodes,
+		format.GetFormat().Print(format.TabularData{
+			Data: result.Nodes,
 			Fields: []format.TableField{
 				{Header: "Node ID", Field: "ID"},
 				{Header: "Name", Field: "Name"},
@@ -62,9 +74,10 @@ var kgNodesCmd = &cobra.Command{
 				{Header: "Namespace", Field: "Namespace"},
 				{Header: "Account ID", Field: "AccountID"},
 			},
+		})
+		if result.TotalCount > len(result.Nodes) {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Showing %d of %d nodes; raise --limit or narrow with --query, --type or --namespace.\n", len(result.Nodes), result.TotalCount)
 		}
-		format.GetFormat().Print(table)
-
 		return nil
 	},
 }
@@ -72,6 +85,7 @@ var kgNodesCmd = &cobra.Command{
 func init() {
 	kgCmd.AddCommand(kgNodesCmd)
 	kgNodesCmd.Flags().String("query", "", "Filter nodes by name substring")
-	kgNodesCmd.Flags().String("type", "", "Filter nodes by type (e.g. service, pod, database)")
+	kgNodesCmd.Flags().String("type", "", "Filter nodes by type, case-sensitive (e.g. Service, Pod, Database)")
+	kgNodesCmd.Flags().String("namespace", "", "Filter nodes by namespace")
 	kgNodesCmd.Flags().Int("limit", 50, "Maximum number of nodes to return")
 }

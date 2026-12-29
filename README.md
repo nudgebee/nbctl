@@ -336,6 +336,8 @@ nbctl accounts create --name "my-aws-account" --cloud-provider "aws" --account-t
 
 Creates an agent token for a specified Kubernetes account. This token is used by the Nudgebee agent to authenticate with the Nudgebee API.
 
+Current Nudgebee servers refuse this to API keys, as they do `nbctl auth roles` and `nbctl auth assign-role`; use the web app instead.
+
 *   **Arguments**:
     *   `<account-id>` (required): The unique identifier of the Kubernetes account for which to create the agent token.
 
@@ -679,7 +681,6 @@ The Nubi shell supports various slash commands to manage your session and intera
 *   `/account <id>`: Switches the active Nudgebee account for the current Nubi session.
 *   `/agents`: Lists all available AI agents that Nubi can utilize.
 *   `/tools`: Lists all available tools that Nubi can use.
-*   `/functions`: Lists all available functions that Nubi can execute.
 *   `/exit`: Exits the Nubi interactive shell.
 
 **Subcommands:**
@@ -691,7 +692,6 @@ The Nubi shell supports various slash commands to manage your session and intera
 *   `nbctl nubi delete <conversation-id>` (alias `remove`, `rm`): Delete a conversation by ID.
 *   `nbctl nubi agents`: List registered AI agents, descriptions, and assigned toolsets.
 *   `nbctl nubi tools`: List registered tools accessible by AI agents.
-*   `nbctl nubi functions`: List prompt template functions and variables.
 *   `nbctl nubi playbooks`: List available investigation playbooks.
 *   `nbctl nubi stats <conversation-id>` (aliases `metrics`, `usage`): Retrieve token usage and costs for a specific conversation.
 
@@ -813,6 +813,14 @@ Example:
 nbctl security list-image-cves --severity Critical --namespace production
 ```
 
+##### `nbctl security scan-image <workload>`
+
+Starts a scan of the images a workload is running. Requires `--namespace`.
+
+```bash
+nbctl security scan-image checkout --namespace shop
+```
+
 #### `nbctl slo`
 
 Query Service Level Objective (SLO) configurations and compliance reports.
@@ -831,6 +839,15 @@ Example:
 
 ```bash
 nbctl slo list --namespace nudgebee-test --enabled
+```
+
+##### `nbctl slo create <availability|latency>`
+
+Creates or replaces a workload's availability or latency SLO. `--target` is a percentage; a latency SLO also needs `--threshold` in milliseconds.
+
+```bash
+nbctl slo create availability --workload checkout --namespace shop --target 99.9
+nbctl slo create latency --workload checkout --namespace shop --target 99 --threshold 500
 ```
 
 ##### `nbctl slo get <id>`
