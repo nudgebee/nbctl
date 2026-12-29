@@ -12,6 +12,7 @@ import (
 var authRolesCmd = &cobra.Command{
 	Use:   "roles",
 	Short: "Manage built-in and custom roles",
+	Long:  "Manage built-in and custom roles.\n\n" + noAPIKeyNote,
 }
 
 var authRolesListCmd = &cobra.Command{
@@ -61,7 +62,7 @@ var authRolesListCmd = &cobra.Command{
 				}
 			`)
 			if errFallback := graphqlClient.Run(cmd.Context(), reqFallback, &respData); errFallback != nil {
-				return fmt.Errorf("primary query failed (%v), fallback query failed: %w", err, errFallback)
+				return fmt.Errorf("primary query failed (%v), fallback query failed: %w", err, explainAPIKeyRefusal(errFallback))
 			}
 		}
 
@@ -167,7 +168,7 @@ var authRolesCreateCmd = &cobra.Command{
 		}
 
 		if err := graphqlClient.Run(cmd.Context(), req, &respData); err != nil {
-			return err
+			return explainAPIKeyRefusal(err)
 		}
 
 		format.GetFormat().Print(struct {
@@ -210,7 +211,7 @@ var authRolesDeleteCmd = &cobra.Command{
 		}
 
 		if err := graphqlClient.Run(cmd.Context(), req, &respData); err != nil {
-			return err
+			return explainAPIKeyRefusal(err)
 		}
 
 		format.GetFormat().Print(struct {

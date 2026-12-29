@@ -101,7 +101,7 @@ This command interactively guides you through setting up a new configuration pro
 *   **Nudgebee API Endpoint**: The URL of the Nudgebee API (e.g., `https://api.nudgebee.com`).
 *   **Nudgebee API Key**: Your personal API token (`sk-nb-…`), created under **Settings → API Tokens**. `nbctl` sends it directly as a Bearer token on every request. Tokens created before direct token auth was supported are rejected with a 401 and must be recreated.
 *   **Nudgebee Username**: Your Nudgebee account username (e.g., your email). Optional: used by `nubi` and `mcp`, not needed to authenticate.
-*   **Default Account ID**: The ID of the Nudgebee account you wish to interact with by default.
+*   **Default Account ID**: The ID of the Nudgebee account you wish to interact with by default. Leave it empty if you work on the organisation or an environment, and pick a scope with `nbctl config use`.
 
 After collecting the information, `nbctl` will attempt to validate your credentials by making a test API call.
 
@@ -131,14 +131,28 @@ Example:
 nbctl configure list
 ```
 
-#### `nbctl configure current`
+#### `nbctl config use org | env <name or id> | account <name or id>`
 
-Shows the name of the currently active configuration profile.
-
-Example:
+Sets what commands work on when they are not told otherwise: the whole organisation, one environment, or one account. Names are matched ignoring case. `config` is short for `configure`.
 
 ```bash
-nbctl configure current
+nbctl config use env prod
+nbctl config use account k8s-dev
+nbctl config use org
+```
+
+Nubi chats (`nubi query`, `nubi list`, `nubi get`) follow the scope. Commands about one account (logs, metrics, k8s, …) use the profile's account; when the scope is the organisation or an environment that is the account set last, and they say so on stderr, for example `Using account:k8s-dev (current scope is env:prod)`. Any scope-aware command takes `--scope org|env:<name or id>|account:<name or id>` to override the scope once; `--account-id` still works.
+
+#### `nbctl configure current`
+
+Shows the active profile, its endpoint, the scope commands work on, and the account commands about one account use.
+
+```bash
+$ nbctl config current
+Profile:  dev
+Endpoint: https://dev.example.com
+Scope:    env:prod
+Account:  account:k8s-dev (for commands about one account)
 ```
 
 ### Configuration File Location
@@ -321,6 +335,8 @@ nbctl accounts create --name "my-aws-account" --cloud-provider "aws" --account-t
 ##### `nbctl accounts create-agent-token <account-id>`
 
 Creates an agent token for a specified Kubernetes account. This token is used by the Nudgebee agent to authenticate with the Nudgebee API.
+
+Current Nudgebee servers refuse this to API keys, as they do `nbctl auth roles` and `nbctl auth assign-role`; use the web app instead.
 
 *   **Arguments**:
     *   `<account-id>` (required): The unique identifier of the Kubernetes account for which to create the agent token.
@@ -665,7 +681,6 @@ The Nubi shell supports various slash commands to manage your session and intera
 *   `/account <id>`: Switches the active Nudgebee account for the current Nubi session.
 *   `/agents`: Lists all available AI agents that Nubi can utilize.
 *   `/tools`: Lists all available tools that Nubi can use.
-*   `/functions`: Lists all available functions that Nubi can execute.
 *   `/exit`: Exits the Nubi interactive shell.
 
 **Subcommands:**
@@ -677,7 +692,6 @@ The Nubi shell supports various slash commands to manage your session and intera
 *   `nbctl nubi delete <conversation-id>` (alias `remove`, `rm`): Delete a conversation by ID.
 *   `nbctl nubi agents`: List registered AI agents, descriptions, and assigned toolsets.
 *   `nbctl nubi tools`: List registered tools accessible by AI agents.
-*   `nbctl nubi functions`: List prompt template functions and variables.
 *   `nbctl nubi playbooks`: List available investigation playbooks.
 *   `nbctl nubi stats <conversation-id>` (aliases `metrics`, `usage`): Retrieve token usage and costs for a specific conversation.
 
@@ -699,6 +713,16 @@ nbctl nubi ask "How many pods are running?"
 ```bash
 nbctl nubi query "Analyze latest deployment logs" --async
 ```
+
+*Ask about the whole organisation or one environment (needs the Ask Nubi scope feature on for your organisation):*
+```bash
+nbctl config use env prod                           # from now on, chats are about prod
+nbctl nubi query "Is anything failing?"
+nbctl nubi list                                     # prod's chats
+nbctl nubi query "Which services had errors today?" --scope org   # just this once
+nbctl nubi list --scope account:k8s-dev
+```
+`nbctl nubi get <conversation-id>` finds a chat in any scope. Follow-ups to organisation and environment chats are answered in the web app; the interactive shell works on one account.
 
 *Single query mode (JSON output):*
 ```bash
@@ -789,6 +813,14 @@ Example:
 nbctl security list-image-cves --severity Critical --namespace production
 ```
 
+##### `nbctl security scan-image <workload>`
+
+Starts a scan of the images a workload is running. Requires `--namespace`.
+
+```bash
+nbctl security scan-image checkout --namespace shop
+```
+
 #### `nbctl slo`
 
 Query Service Level Objective (SLO) configurations and compliance reports.
@@ -807,6 +839,15 @@ Example:
 
 ```bash
 nbctl slo list --namespace nudgebee-test --enabled
+```
+
+##### `nbctl slo create <availability|latency>`
+
+Creates or replaces a workload's availability or latency SLO. `--target` is a percentage; a latency SLO also needs `--threshold` in milliseconds.
+
+```bash
+nbctl slo create availability --workload checkout --namespace shop --target 99.9
+nbctl slo create latency --workload checkout --namespace shop --target 99 --threshold 500
 ```
 
 ##### `nbctl slo get <id>`

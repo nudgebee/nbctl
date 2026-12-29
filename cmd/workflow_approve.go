@@ -10,13 +10,13 @@ import (
 )
 
 var workflowApproveCmd = &cobra.Command{
-	Use:   "approve <execution-id>",
+	Use:   "approve <workflow-id> <execution-id>",
 	Short: "Complete a human approval gate for a pending workflow execution",
-	Args:  cobra.ExactArgs(1),
+	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		executionID := strings.TrimSpace(args[0])
-		if executionID == "" {
-			return fmt.Errorf("execution-id cannot be empty")
+		workflowID, executionID := strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
+		if workflowID == "" || executionID == "" {
+			return fmt.Errorf("workflow-id and execution-id cannot be empty")
 		}
 		taskID, _ := cmd.Flags().GetString("task")
 		taskID = strings.TrimSpace(taskID)
@@ -33,15 +33,21 @@ var workflowApproveCmd = &cobra.Command{
 			status = "rejected"
 		}
 
+		accountID, err := resolveAccountID(cmd)
+		if err != nil {
+			return err
+		}
+
 		req := client.NewRequest(`
 			mutation CompleteWorkflowApproval($request: WorkflowCompleteApprovalRequest!) {
 				workflow_complete_approval(request: $request) {
-					status
 					message
 				}
 			}
 		`)
 		input := map[string]any{
+			"account_id":   accountID,
+			"workflow_id":  workflowID,
 			"execution_id": executionID,
 			"task_id":      taskID,
 			"status":       status,
@@ -53,7 +59,6 @@ var workflowApproveCmd = &cobra.Command{
 
 		var respData struct {
 			WorkflowCompleteApproval struct {
-				Status  string `json:"status"`
 				Message string `json:"message"`
 			} `json:"workflow_complete_approval"`
 		}
@@ -72,5 +77,6 @@ func init() {
 	workflowApproveCmd.Flags().String("task", "", "Task ID waiting for approval (required)")
 	workflowApproveCmd.Flags().Bool("reject", false, "Reject the approval step instead of approving")
 	workflowApproveCmd.Flags().String("comments", "", "Optional comments for the approval decision")
+	workflowApproveCmd.Flags().String("account-id", "", "Account ID (overrides profile)")
 	_ = workflowApproveCmd.MarkFlagRequired("task")
 }

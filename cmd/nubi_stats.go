@@ -29,7 +29,7 @@ var nubiStatsCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		conversationID := args[0]
 
-		accountID := viper.GetString("account-id")
+		accountID := keptAccountID(cmd)
 		if accountID == "" {
 			return fmt.Errorf("account-id is required, please set it in your config file or pass via flag")
 		}

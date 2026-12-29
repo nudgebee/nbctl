@@ -8,7 +8,6 @@ import (
 	"github.com/nudgebee/nbctl/pkg/client"
 	"github.com/nudgebee/nbctl/pkg/format"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
 
@@ -34,7 +33,7 @@ var workflowApplyCmd = &cobra.Command{
 		}
 
 		// Ensure account_id is set if not present in the file
-		accountId := viper.GetString("account-id")
+		accountId := keptAccountID(cmd)
 		if _, ok := workflowData["account_id"]; !ok {
 			workflowData["account_id"] = accountId
 		}

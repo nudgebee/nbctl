@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"sort"
 
 	"github.com/nudgebee/nbctl/pkg/client"
 	"github.com/nudgebee/nbctl/pkg/format"
@@ -12,12 +11,18 @@ import (
 var optimizationsSummaryCmd = &cobra.Command{
 	Use:   "summary",
 	Short: "Show summary of optimization recommendations grouped by category and status",
+	Long: `Show how many recommendations there are, and what they would save, by category and
+status. Covers every account you can read; pass --account-id for one.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		graphqlClient := client.NewClient()
+		where := map[string]any{}
+		accountID, _ := cmd.Flags().GetString("account-id")
+		if accountID != "" {
+			where["account_id"] = map[string]any{"_eq": accountID}
+		}
 
 		req := client.NewRequest(`
-			query RecommendationGroupings {
-				recommendation_groupings_v2 {
+			query RecommendationGroupings($where: jsonb!) {
+				recommendation_groupings_v2(where: $where) {
 					rows {
 						category
 						status
@@ -27,6 +32,7 @@ var optimizationsSummaryCmd = &cobra.Command{
 				}
 			}
 		`)
+		req.Var("where", where)
 
 		var respData struct {
 			RecommendationGroupingsV2 struct {
@@ -38,92 +44,14 @@ var optimizationsSummaryCmd = &cobra.Command{
 				} `json:"rows"`
 			} `json:"recommendation_groupings_v2"`
 		}
-
-		if err := graphqlClient.Run(cmd.Context(), req, &respData); err != nil {
-			// Fallback to recommendations_list grouping if v2 grouping table is unavailable
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Warning: failed to query recommendation_groupings_v2, falling back to recommendations_list:", err)
-			reqFallback := client.NewRequest(`
-				query ListRecommendations {
-					recommendations: recommendations_list(limit: 10000) {
-						rows {
-							category
-							status
-							estimated_monthly_savings
-						}
-					}
-				}
-			`)
-			var fallbackRespData struct {
-				Recommendations struct {
-					Rows []struct {
-						Category                string  `json:"category"`
-						Status                  string  `json:"status"`
-						EstimatedMonthlySavings float64 `json:"estimated_monthly_savings"`
-					} `json:"rows"`
-				} `json:"recommendations"`
+		if err := client.NewClient().Run(cmd.Context(), req, &respData); err != nil {
+			if accountID == "" {
+				return fmt.Errorf("%w (if this timed out, pass --account-id to summarise one account, or raise --http-timeout)", err)
 			}
-			if errFallback := graphqlClient.Run(cmd.Context(), reqFallback, &fallbackRespData); errFallback != nil {
-				return fmt.Errorf("primary query failed (%v), fallback query failed: %w", err, errFallback)
-			}
-
-			type key struct {
-				Category string
-				Status   string
-			}
-			counts := make(map[key]int)
-			savings := make(map[key]float64)
-
-			for _, r := range fallbackRespData.Recommendations.Rows {
-				cat := r.Category
-				if cat == "" {
-					cat = "unknown"
-				}
-				st := r.Status
-				if st == "" {
-					st = "unknown"
-				}
-				k := key{Category: cat, Status: st}
-				counts[k]++
-				savings[k] += r.EstimatedMonthlySavings
-			}
-
-			type row struct {
-				Category     string  `json:"category"`
-				Status       string  `json:"status"`
-				TotalCount   int     `json:"total_count"`
-				TotalSavings float64 `json:"total_savings"`
-			}
-			var rows []row
-			for k, c := range counts {
-				rows = append(rows, row{
-					Category:     k.Category,
-					Status:       k.Status,
-					TotalCount:   c,
-					TotalSavings: savings[k],
-				})
-			}
-
-			sort.Slice(rows, func(i, j int) bool {
-				if rows[i].Category != rows[j].Category {
-					return rows[i].Category < rows[j].Category
-				}
-				return rows[i].Status < rows[j].Status
-			})
-
-			table := format.TabularData{
-				Data: rows,
-				Fields: []format.TableField{
-					{Header: "Category", Field: "Category"},
-					{Header: "Status", Field: "Status"},
-					{Header: "Count", Field: "TotalCount"},
-					{Header: "Estimated Savings ($/mo)", Field: "TotalSavings"},
-				},
-			}
-			format.GetFormat().Print(table)
-			return nil
+			return err
 		}
 
-		table := format.TabularData{
+		format.GetFormat().Print(format.TabularData{
 			Data: respData.RecommendationGroupingsV2.Rows,
 			Fields: []format.TableField{
 				{Header: "Category", Field: "Category"},
@@ -131,13 +59,12 @@ var optimizationsSummaryCmd = &cobra.Command{
 				{Header: "Count", Field: "Count"},
 				{Header: "Estimated Savings ($/mo)", Field: "SumEstimatedSavings"},
 			},
-		}
-		format.GetFormat().Print(table)
-
+		})
 		return nil
 	},
 }
 
 func init() {
 	optimizationsCmd.AddCommand(optimizationsSummaryCmd)
+	optimizationsSummaryCmd.Flags().String("account-id", "", "Only summarise this account")
 }

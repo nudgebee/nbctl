@@ -48,7 +48,7 @@ var mcpCmd = &cobra.Command{
 	Short: "Run the Model-Context-Protocol (MCP) server",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		logger := log.New(os.Stderr, "[mcp-server] ", log.LstdFlags)
-		accountID := viper.GetString("account-id")
+		accountID := keptAccountID(cmd)
 		if accountID == "" {
 			return fmt.Errorf("account-id is required, please provide it as an argument or set it in your config file")
 		}

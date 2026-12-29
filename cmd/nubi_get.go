@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/google/uuid"
@@ -28,9 +30,26 @@ var nubiGetCmd = &cobra.Command{
 			return fmt.Errorf("either conversation-id argument or --session-id flag must be provided")
 		}
 
-		accountID, err := resolveAccountID(cmd)
-		if err != nil {
-			return err
+		// Where to look, in order. An explicit --account-id is tried first and
+		// a refusal on it is reported. Otherwise the profile's scope decides:
+		// an account scope tries the account, then chats with no account; an
+		// organisation or environment scope tries chats with no account, then
+		// the account the profile keeps.
+		explicitAccount := cmd.Flags().Changed("account-id")
+		var candidates []string
+		if explicitAccount {
+			accountID, err := resolveAccountID(cmd)
+			if err != nil {
+				return err
+			}
+			candidates = []string{accountID, ""}
+		} else if scope, ok := profileScope(); ok && scope.IsAccount() {
+			candidates = []string{scope.ID, ""}
+		} else {
+			candidates = []string{""}
+			if kept := profileAccount().ID; kept != "" {
+				candidates = append(candidates, kept)
+			}
 		}
 
 		username := viper.GetString("username")
@@ -44,41 +63,37 @@ var nubiGetCmd = &cobra.Command{
 			sessionID = uuid.New().String()
 		}
 
-		nubiClient := nubi.New(client.NewClient(), accountID, username, sessionID, endpoint)
+		nubiClient := nubi.New(client.NewClient(), "", username, sessionID, endpoint)
 		nubiClient.ConversationID = conversationID
 
 		ctx := cmd.Context()
 
 		var details *nubi.ConversationDetails
-		targetID := conversationID
-		if targetID == "" {
-			var err error
-			details, err = nubiClient.GetConversationDetails(ctx)
+		for i, accountID := range candidates {
+			nubiClient.AccountID = accountID
+			found, err := nubiClient.GetConversationDetails(ctx)
 			if err != nil {
-				return fmt.Errorf("failed to get conversation details: %w", err)
-			}
-			if details != nil && details.Conversation.ID != "" {
-				targetID = details.Conversation.ID
-			} else {
-				return fmt.Errorf("conversation not found for account %s", accountID)
-			}
-		}
-
-		if format.GetFormat().Get() == "json" {
-			if details == nil {
-				var err error
-				details, err = nubiClient.GetConversationDetails(ctx)
-				if err != nil {
+				// A refusal on an account the profile names (one the caller
+				// cannot read, or of another organisation) means "look
+				// elsewhere"; on an explicit --account-id it is the answer.
+				if (i == 0 && explicitAccount) || !isUnauthorized(err) {
 					return fmt.Errorf("failed to get conversation details: %w", err)
 				}
+				continue
 			}
-			if details == nil || details.Conversation.ID == "" {
-				return fmt.Errorf("conversation not found for account %s", accountID)
+			if found != nil && found.Conversation.ID != "" {
+				details = found
+				break
 			}
-			resolvedID := conversationID
-			if details.Conversation.ID != "" {
-				resolvedID = details.Conversation.ID
-			}
+		}
+		if details == nil {
+			return conversationNotFound(candidates)
+		}
+		accountID := nubiClient.AccountID
+		targetID := details.Conversation.ID
+
+		if format.GetFormat().Get() == "json" {
+			resolvedID := targetID
 			stats, _ := nubiClient.GetConversationStats(ctx, resolvedID)
 			result := map[string]interface{}{
 				"account_id":      accountID,
@@ -101,24 +116,19 @@ var nubiGetCmd = &cobra.Command{
 		out := format.GetFormat().GetOutput()
 		borderStyle := lipgloss.NewStyle().BorderStyle(lipgloss.RoundedBorder()).Padding(0, 1)
 
+		// Each message carries the question and, once answered, its response.
 		for _, msg := range messages {
-			if msg.Role == "human" {
+			if msg.Message != "" {
 				_, _ = fmt.Fprintf(out, "\n>>> %s\n", msg.Message)
-			} else {
-				rendered, err := renderMarkdown(msg.Response)
-				if err != nil {
-					_, _ = fmt.Fprintln(out, msg.Response)
-				} else {
-					_, _ = fmt.Fprintln(out, borderStyle.Render(rendered))
-				}
 			}
-		}
-
-		if details == nil {
-			var err error
-			details, err = nubiClient.GetConversationDetails(ctx)
+			if msg.Response == "" {
+				continue
+			}
+			rendered, err := renderMarkdown(msg.Response)
 			if err != nil {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\nWarning: failed to retrieve tool executions: %v\n", err)
+				_, _ = fmt.Fprintln(out, msg.Response)
+			} else {
+				_, _ = fmt.Fprintln(out, borderStyle.Render(rendered))
 			}
 		}
 
@@ -178,4 +188,35 @@ func init() {
 	nubiGetCmd.Flags().String("session-id", "", "Optional session ID if conversation details lookup by session is explicitly needed")
 	nubiGetCmd.Flags().String("account-id", "", "Account ID to fetch the conversation from (overrides default profile)")
 	nubiCmd.AddCommand(nubiGetCmd)
+}
+
+// conversationNotFound names where nubi get looked: accounts, and the chats
+// with no account (organisation and environment chats).
+func conversationNotFound(candidates []string) error {
+	var places []string
+	for _, c := range candidates {
+		if c == "" {
+			places = append(places, "organisation and environment chats")
+		} else {
+			places = append(places, "account "+c)
+		}
+	}
+	return fmt.Errorf("conversation not found in %s", strings.Join(places, " or "))
+}
+
+// isUnauthorized reports whether the server refused the read for lack of
+// access to the account it named: "unauthorized" when the caller has no role
+// on it, "access denied for account" when it is not in their organisation.
+func isUnauthorized(err error) bool {
+	var gqlErrs client.GraphQLErrors
+	if !errors.As(err, &gqlErrs) {
+		return false
+	}
+	for _, e := range gqlErrs {
+		msg := strings.ToLower(strings.TrimSpace(e.Message))
+		if strings.HasPrefix(msg, "unauthorized") || strings.HasPrefix(msg, "access denied for account") {
+			return true
+		}
+	}
+	return false
 }

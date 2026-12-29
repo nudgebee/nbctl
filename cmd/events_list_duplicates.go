@@ -19,12 +19,12 @@ var eventsListDuplicatesCmd = &cobra.Command{
 		query := `
 mutation EventGetDuplicates($event_id: String!) {
   event_get_duplicates(event_id: $event_id) {
-    duplicates {
+    duplicate_chain {
       event_id
-      fingerprint
       occurrence_number
       first_event_id
-      starts_at
+      event_starts_at
+      event_state
     }
   }
 }
@@ -34,13 +34,13 @@ mutation EventGetDuplicates($event_id: String!) {
 
 		var respData struct {
 			EventGetDuplicates struct {
-				Duplicates []struct {
+				DuplicateChain []struct {
 					EventID          string `json:"event_id"`
-					Fingerprint      string `json:"fingerprint"`
 					OccurrenceNumber int    `json:"occurrence_number"`
 					FirstEventID     string `json:"first_event_id"`
-					StartsAt         string `json:"starts_at"`
-				} `json:"duplicates"`
+					StartsAt         string `json:"event_starts_at"`
+					State            string `json:"event_state"`
+				} `json:"duplicate_chain"`
 			} `json:"event_get_duplicates"`
 		}
 
@@ -50,23 +50,23 @@ mutation EventGetDuplicates($event_id: String!) {
 		}
 
 		if format.GetFormat().Get() == "json" {
-			format.GetFormat().Print(respData.EventGetDuplicates.Duplicates)
+			format.GetFormat().Print(respData.EventGetDuplicates.DuplicateChain)
 			return nil
 		}
 
-		if len(respData.EventGetDuplicates.Duplicates) == 0 {
+		if len(respData.EventGetDuplicates.DuplicateChain) == 0 {
 			_, _ = fmt.Fprintf(format.GetFormat().GetOutput(), "No duplicates found for event %s.\n", eventID)
 			return nil
 		}
 
 		format.GetFormat().Print(format.TabularData{
-			Data: respData.EventGetDuplicates.Duplicates,
+			Data: respData.EventGetDuplicates.DuplicateChain,
 			Fields: []format.TableField{
 				{Header: "Occurrence #", Field: "OccurrenceNumber"},
 				{Header: "Event ID", Field: "EventID"},
 				{Header: "Starts At", Field: "StartsAt"},
 				{Header: "First Event ID", Field: "FirstEventID"},
-				{Header: "Fingerprint", Field: "Fingerprint"},
+				{Header: "State", Field: "State"},
 			},
 		})
 

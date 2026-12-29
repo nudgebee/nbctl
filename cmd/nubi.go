@@ -35,7 +35,6 @@ var suggestions = []prompt.Suggest{
 	{Text: "/account", Description: "Switch to a different account"},
 	{Text: "/agents", Description: "List available agents"},
 	{Text: "/tools", Description: "List available tools"},
-	{Text: "/functions", Description: "List available functions"},
 	{Text: "/copy", Description: "Copy the last response to clipboard"},
 	{Text: "/exit", Description: "Exit the Nubi shell"},
 }
@@ -57,7 +56,7 @@ var nubiCmd = &cobra.Command{
 		if len(args) > 0 {
 			accountID = args[0]
 		} else {
-			accountID = viper.GetString("account-id")
+			accountID = keptAccountID(cmd)
 		}
 
 		if accountID == "" {
@@ -370,7 +369,6 @@ func (s *nubiShell) handleSlashCommand(in string) {
 		fmt.Println("  /account <id>: Switch to a different account")
 		fmt.Println("  /agents: List available agents")
 		fmt.Println("  /tools: List available tools")
-		fmt.Println("  /functions: List available functions")
 		fmt.Println("  /exit: Exit the Nubi shell")
 	case "/bookmarks":
 		s.handleBookmarkCommand(parts)
@@ -402,21 +400,6 @@ func (s *nubiShell) handleSlashCommand(in string) {
 				{Header: "DESCRIPTION", Field: "Description"},
 				{Header: "STATUS", Field: "Status"},
 				{Header: "TYPE", Field: "NBToolType"},
-			},
-		})
-	case "/functions":
-		functions, err := s.nubiClient.ListFunctions()
-		if err != nil {
-			fmt.Printf("Error listing functions: %v\n", err)
-			return
-		}
-		format.GetFormat().Print(format.TabularData{
-			Data: functions,
-			Fields: []format.TableField{
-				{Header: "NAME", Field: "Name"},
-				{Header: "DESCRIPTION", Field: "Description"},
-				{Header: "STATUS", Field: "Status"},
-				{Header: "VARIABLES", Field: "Variables"},
 			},
 		})
 	case "/copy":
@@ -612,7 +595,7 @@ func initNubiClientWithAccountRequirement(args []string, requireAccount bool) (*
 	if len(args) > 0 {
 		accountID = args[0]
 	} else {
-		accountID = viper.GetString("account-id")
+		accountID = profileAccount().ID
 	}
 
 	if requireAccount && accountID == "" {
